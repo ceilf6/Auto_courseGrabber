@@ -2408,6 +2408,10 @@
     return num;
   }
 
+  function hasBadNumberInput(el) {
+    return Boolean(el && el.validity && el.validity.badInput);
+  }
+
   function serializeCourse(course) {
     if (!course || typeof course !== "object") {
       return JSON.stringify(String(course));
@@ -3691,8 +3695,11 @@
       const prioEl = document.getElementById("cg-course-priority");
       const code = (codeEl ? codeEl.value : "").trim();
       const rawPrioInput = String(prioEl ? prioEl.value : "").trim();
-      const priority =
-        rawPrioInput === "" ? 1 : parsePositiveIntegerPriority(rawPrioInput);
+      const priority = hasBadNumberInput(prioEl)
+        ? null
+        : rawPrioInput === ""
+          ? 1
+          : parsePositiveIntegerPriority(rawPrioInput);
 
       if (!code) {
         alert("请输入课程号！");
@@ -3877,7 +3884,8 @@
     list.innerHTML = safeMap(TARGET_COURSES, (course, index) => {
       const badge = getCourseBadgeInfo(course);
       const isEditingThis = editingCourseIndex === index;
-      const actionDisabledAttr =
+      const editDisabledAttr = locked || hasOpenEditor ? " disabled" : "";
+      const removeDisabledAttr =
         locked || (hasOpenEditor && !isEditingThis) ? " disabled" : "";
       const hasOwnPriority =
         Object.prototype.hasOwnProperty.call(course, "priority") &&
@@ -3913,7 +3921,7 @@
                         <div class="cg-inline-editor-grid">
                             <div class="cg-field">
                                 <span class="cg-field-label">优先级</span>
-                                <input type="number" class="cg-input cg-filter-input" id="cg-edit-priority-${index}" min="1" placeholder="默认" value="${escapeHtml(rawPriority)}">
+                                <input type="number" class="cg-input cg-filter-input" id="cg-edit-priority-${index}" min="1" placeholder="正整数(≥1)" value="${escapeHtml(rawPriority)}">
                             </div>
                             <div class="cg-field">
                                 <span class="cg-field-label">替换课号（可选）</span>
@@ -3953,8 +3961,8 @@
                             ${filterHTML}
                         </div>
                         <div class="cg-course-actions">
-                            <button class="cg-btn cg-btn-secondary cg-btn-small cg-icon-btn" id="cg-edit-btn-${index}" onclick="window.editCourseUI(${index})" title="编辑课程参数" aria-label="编辑课程参数"${actionDisabledAttr}>${editSvg}</button>
-                            <button class="cg-btn cg-btn-danger cg-btn-small cg-icon-btn" id="cg-remove-btn-${index}" onclick="window.removeCourseUI(${index})" title="移除课程" aria-label="移除课程"${actionDisabledAttr}>${trashSvg}</button>
+                            <button class="cg-btn cg-btn-secondary cg-btn-small cg-icon-btn" id="cg-edit-btn-${index}" onclick="window.editCourseUI(${index})" title="编辑课程参数" aria-label="编辑课程参数"${editDisabledAttr}>${editSvg}</button>
+                            <button class="cg-btn cg-btn-danger cg-btn-small cg-icon-btn" id="cg-remove-btn-${index}" onclick="window.removeCourseUI(${index})" title="移除课程" aria-label="移除课程"${removeDisabledAttr}>${trashSvg}</button>
                         </div>
                     </div>
                     ${editorHTML}
@@ -4124,38 +4132,48 @@
     }
 
     const course = TARGET_COURSES[index];
+    const uiRoot = document.getElementById("courseGrabberUI");
     const pInput = document.getElementById(`cg-edit-priority-${index}`);
     const rInput = document.getElementById(`cg-edit-replace-${index}`);
     const tInput = document.getElementById(`cg-edit-time-${index}`);
     const mInput = document.getElementById(`cg-edit-teacher-${index}`);
-
-    const rawPriorityVal = pInput ? pInput.value : "";
-    let validatedPriorityAction = "unchanged";
-    let validatedPriorityValue = null;
-    if (rawPriorityVal !== editingInitialPriorityText) {
-      const trimmedPrio = rawPriorityVal.trim();
-      if (!trimmedPrio) {
-        validatedPriorityAction = "delete";
-      } else {
-        const parsedPriority = parsePositiveIntegerPriority(trimmedPrio);
-        if (parsedPriority === null) {
-          syncEditingDraftFromInputs();
-          addUILog(
-            "warning",
-            "优先级必须为大于等于 1 的正整数（留空可恢复默认无优先级）",
-            true,
-          );
-          alert("优先级必须为大于等于 1 的正整数！");
-          return false;
-        }
-        validatedPriorityAction = "set";
-        validatedPriorityValue = parsedPriority;
-      }
+    if (
+      !uiRoot ||
+      uiRoot._cgInstanceId !== currentInstanceId ||
+      !pInput ||
+      !rInput ||
+      !tInput ||
+      !mInput
+    ) {
+      syncEditingDraftFromInputs();
+      log(
+        "⚠️ 编辑面板当前未挂载，请先调用 showGrabberUI() 恢复面板后再保存",
+        "warning",
+      );
+      return false;
     }
 
-    if (validatedPriorityAction === "delete") {
-      delete course.priority;
-    } else if (validatedPriorityAction === "set") {
+    const rawPriorityVal = String(pInput.value == null ? "" : pInput.value);
+    let validatedPriorityAction = "unchanged";
+    let validatedPriorityValue = null;
+    if (
+      hasBadNumberInput(pInput) ||
+      rawPriorityVal !== editingInitialPriorityText
+    ) {
+      const parsedPriority = hasBadNumberInput(pInput)
+        ? null
+        : parsePositiveIntegerPriority(rawPriorityVal);
+      if (parsedPriority === null) {
+        syncEditingDraftFromInputs();
+        addUILog("warning", "优先级必须为大于等于 1 的正整数", true);
+        alert("优先级必须为大于等于 1 的正整数！");
+        return false;
+      }
+      validatedPriorityAction = "set";
+      validatedPriorityValue = parsedPriority;
+    }
+
+    if (validatedPriorityAction === "set") {
       course.priority = validatedPriorityValue;
     }
 
@@ -4214,40 +4232,45 @@
     const course = TARGET_COURSES[index];
     if (!course) return false;
 
+    if (editingCourseIndex !== null) {
+      syncEditingDraftFromInputs();
+      if (editingCourseIndex === index) {
+        log(
+          "⚠️ 当前课程已在编辑中，请点击「保存」或「返回」结束编辑",
+          "warning",
+        );
+      } else {
+        log("⚠️ 请先保存或返回当前正在编辑的课程", "warning");
+      }
+      return false;
+    }
+
     const listEl = document.getElementById("cg-course-list");
     if (listEl) {
-      if (editingCourseIndex !== null && editingCourseIndex !== index) {
-        log("⚠️ 请先保存或返回当前正在编辑的课程", "warning");
-        return false;
-      }
-      if (editingCourseIndex === index) {
-        resetInlineEditor();
-      } else {
-        const hasOwnPriority =
-          Object.prototype.hasOwnProperty.call(course, "priority") &&
-          course.priority !== undefined;
-        editingCourseIndex = index;
-        editingTargetRef = course;
-        editingBaseSig = serializeCourse(course);
-        editingListBaseSig = serializeCourseList(TARGET_COURSES);
-        editingInitialPriorityText = hasOwnPriority
-          ? String(course.priority)
-          : "";
-        editingInitialReplaceText = String(course.replaceCode || "");
-        editingInitialTimeText = Array.isArray(course.timeFilter)
-          ? course.timeFilter.join(", ")
-          : "";
-        editingInitialTeacherText = Array.isArray(course.teacherFilter)
-          ? course.teacherFilter.join(", ")
-          : "";
-        editingDraft = {
-          priority: editingInitialPriorityText,
-          replace: editingInitialReplaceText,
-          time: editingInitialTimeText,
-          teacher: editingInitialTeacherText,
-        };
-        editingInputEls = null;
-      }
+      const hasOwnPriority =
+        Object.prototype.hasOwnProperty.call(course, "priority") &&
+        course.priority !== undefined;
+      editingCourseIndex = index;
+      editingTargetRef = course;
+      editingBaseSig = serializeCourse(course);
+      editingListBaseSig = serializeCourseList(TARGET_COURSES);
+      editingInitialPriorityText = hasOwnPriority
+        ? String(course.priority)
+        : "";
+      editingInitialReplaceText = String(course.replaceCode || "");
+      editingInitialTimeText = Array.isArray(course.timeFilter)
+        ? course.timeFilter.join(", ")
+        : "";
+      editingInitialTeacherText = Array.isArray(course.teacherFilter)
+        ? course.teacherFilter.join(", ")
+        : "";
+      editingDraft = {
+        priority: editingInitialPriorityText,
+        replace: editingInitialReplaceText,
+        time: editingInitialTimeText,
+        teacher: editingInitialTeacherText,
+      };
+      editingInputEls = null;
       updateCourseList();
       updateStatusDisplay();
       return true;
@@ -4461,9 +4484,12 @@
       }
       const editBtn = document.getElementById(`cg-edit-btn-${i}`);
       const removeBtn = document.getElementById(`cg-remove-btn-${i}`);
-      const btnDisabled = locked || (hasOpenEditor && editingCourseIndex !== i);
-      if (editBtn) editBtn.disabled = btnDisabled;
-      if (removeBtn) removeBtn.disabled = btnDisabled;
+      if (editBtn) editBtn.disabled = Boolean(locked || hasOpenEditor);
+      if (removeBtn) {
+        removeBtn.disabled = Boolean(
+          locked || (hasOpenEditor && editingCourseIndex !== i),
+        );
+      }
     }
   }
 

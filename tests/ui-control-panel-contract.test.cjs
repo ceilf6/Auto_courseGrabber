@@ -338,6 +338,7 @@ function createInteractiveHarness({ initialReadyState = "complete" } = {}) {
       this.offsetWidth = 440;
       this.offsetHeight = 680;
       this.offsetParent = {};
+      this.validity = { badInput: false };
       this._innerHTML = "";
       if (this._id) {
         elementsById.set(this._id, this);
@@ -1580,4 +1581,89 @@ test("面板重建保留未保存换课草稿与启动保护、undefined/null/�
   assert.equal(window.saveCourseEditUI(0), true);
   assert.equal(liveCourse.priority, 3);
   assert.equal(liveCourse.replaceCode, "DRAFT_KEPT");
+});
+
+test("离树直接保存拒绝误清空、同卡片重复编辑保留草稿、禁止主动清空已有优先级及 number badInput 拦截", () => {
+  const { window, document, getAlerts, getPromptCalls } = createInteractiveHarness();
+  const alerts = getAlerts();
+
+  window.grab.config.setCourses([
+    {
+      code: "COURSE_P3",
+      priority: 3,
+      replaceCode: "KEEP_REPLACE",
+      timeFilter: ["星期一"],
+      teacherFilter: ["张教授"],
+    },
+    { code: "COURSE_P2", priority: 2 },
+    { code: "COURSE_P1", priority: 1 },
+  ]);
+
+  // 1. 同卡片编辑按钮在编辑期间禁用，且重复调用 editCourseUI(0) 不会丢弃草稿或解除启动保护
+  assert.equal(window.editCourseUI(0), true);
+  mustGet(document, "cg-edit-replace-0").value = "";
+  assert.equal(mustGet(document, "cg-edit-btn-0").disabled, true, "当前编辑卡片的编辑按钮应禁用防误触");
+  assert.equal(window.editCourseUI(0), false, "重复调用 editCourseUI(0) 应保持编辑态且返回 false");
+  assert.equal(mustGet(document, "cg-edit-replace-0").value, "", "重复调用后未保存草稿不得丢失");
+  assert.equal(window.grab.start(), false, "重复调用后启动保护仍须生效");
+
+  // 2. 面板离树期间直接调用 saveCourseEditUI(0) 拒绝保存，绝不把缺失输入框当作清空字段，也不落入 prompt
+  const detached = mustGet(document, "courseGrabberUI");
+  detached.parentElement.removeChild(detached);
+  assert.equal(window.saveCourseEditUI(0), false, "面板离树时直接保存必须被拒绝");
+  assert.equal(window.editCourseUI(0), false, "面板离树时重复调用 editCourseUI 也不得落入 prompt");
+  assert.equal(getPromptCalls(), 0);
+  const c0 = window.grab.config.getCourses()[0];
+  assert.equal(c0.priority, 3);
+  assert.equal(c0.replaceCode, "KEEP_REPLACE");
+  assert.deepEqual(Array.from(c0.timeFilter), ["星期一"]);
+  assert.deepEqual(Array.from(c0.teacherFilter), ["张教授"]);
+  assert.equal(window.grab.start(), false, "离树保存被拒后启动保护继续保留");
+
+  // 恢复面板后草稿仍在，可正常取消编辑
+  window.showGrabberUI();
+  assert.equal(mustGet(document, "cg-edit-replace-0").value, "");
+  window.cancelCourseEditUI();
+
+  // 3. 禁止将已有优先级的课程主动清空为无优先级（防止 [3, undefined, 1] 破坏核心排序比较器）
+  assert.equal(window.editCourseUI(1), true);
+  mustGet(document, "cg-edit-priority-1").value = "";
+  const prevAlertCount = alerts.length;
+  assert.equal(window.saveCourseEditUI(1), false, "主动清空已有 priority 应拒绝保存");
+  assert.equal(alerts.length, prevAlertCount + 1);
+  assert.equal(window.grab.config.getCourses()[1].priority, 2, "原 priority 必须保持不变");
+  window.cancelCourseEditUI();
+
+  // 4. 真实浏览器 <input type="number"> 非法输入（value === "" 且 validity.badInput === true）在添加与编辑入口均被拦截
+  mustGet(document, "cg-course-code").value = "BAD_NUM_ADD";
+  const addPrioInput = mustGet(document, "cg-course-priority");
+  addPrioInput.value = "";
+  addPrioInput.validity.badInput = true;
+  const beforeAddAlerts = alerts.length;
+  mustGet(document, "cg-add-course").click();
+  assert.equal(alerts.length, beforeAddAlerts + 1, "添加入口必须拦截 validity.badInput");
+  assert.equal(window.grab.config.getCourses().length, 3);
+  addPrioInput.validity.badInput = false;
+  mustGet(document, "cg-course-code").value = "";
+
+  // 即使原课程本就无 priority 字段（editingInitialPriorityText === ""），badInput 也必须拦截
+  window.grab.config.setCourses([{ code: "NO_PRIO_INIT" }]);
+  assert.equal(window.editCourseUI(0), true);
+  const editPrioInput = mustGet(document, "cg-edit-priority-0");
+  editPrioInput.value = "";
+  editPrioInput.validity.badInput = true;
+  mustGet(document, "cg-edit-teacher-0").value = "陈教授";
+  const beforeEditAlerts = alerts.length;
+  assert.equal(window.saveCourseEditUI(0), false, "无初始优先级课程遇到 badInput 也必须拒绝保存");
+  assert.equal(alerts.length, beforeEditAlerts + 1);
+  assert.equal(window.grab.config.getCourses()[0].teacherFilter, undefined);
+
+  // 清除 badInput 后保持优先级留空保存，仍兼容保留无 priority 字段语义
+  editPrioInput.validity.badInput = false;
+  assert.equal(window.saveCourseEditUI(0), true);
+  assert.equal(
+    Object.prototype.hasOwnProperty.call(window.grab.config.getCourses()[0], "priority"),
+    false,
+  );
+  assert.deepEqual(Array.from(window.grab.config.getCourses()[0].teacherFilter), ["陈教授"]);
 });
