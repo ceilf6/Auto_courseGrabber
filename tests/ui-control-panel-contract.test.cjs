@@ -252,7 +252,7 @@ function matchesSingleSelector(el, selector) {
   return true;
 }
 
-function createInteractiveHarness() {
+function createInteractiveHarness({ initialReadyState = "complete" } = {}) {
   const elementsById = new Map();
   let nowMs = Date.parse("2026-12-18T12:00:00Z");
   let nextTimerId = 1;
@@ -336,6 +336,7 @@ function createInteractiveHarness() {
       this.offsetTop = 20;
       this.offsetLeft = 800;
       this.offsetWidth = 440;
+      this.offsetHeight = 680;
       this.offsetParent = {};
       this._innerHTML = "";
       if (this._id) {
@@ -533,7 +534,7 @@ function createInteractiveHarness() {
 
   const docListeners = new Map();
   const document = {
-    readyState: "complete",
+    readyState: initialReadyState,
     head,
     body,
     onmousemove: null,
@@ -1287,4 +1288,128 @@ test("行内编辑保留显式空数组过滤器语义，且中文输入法组�
   assert.equal(compoundSaved.priority, 4);
   assert.deepEqual(Array.from(compoundSaved.timeFilter), ["星期一,第1-2节"]);
   assert.deepEqual(Array.from(compoundSaved.teacherFilter), ["张三;讲师"]);
+});
+
+test("readyState=loading 期间重复注入与换课途中重贴脚本均保持新实例保护与跨实例冷却续期", async () => {
+  // 1. readyState=loading 连续注入两次后触发 DOMContentLoaded，grab.start 保护必须绑定在最新实例上
+  {
+    const { window, document, reloadScript, dispatchDocumentEvent, mountSelectedCourseRow } =
+      createInteractiveHarness({ initialReadyState: "loading" });
+    const { dropBtn } = mountSelectedCourseRow({ courseCode: "23306047" });
+
+    reloadScript(); // 第二次注入（仍在 loading 阶段）
+    document.readyState = "complete";
+    dispatchDocumentEvent("DOMContentLoaded");
+
+    mustGet(document, "cg-course-code").value = "23286514";
+    mustGet(document, "cg-replace-code").value = "23306047";
+    mustGet(document, "cg-add-course").click();
+
+    window.editCourseUI(0);
+    mustGet(document, "cg-edit-replace-0").value = "";
+    assert.equal(
+      window.grab.start(),
+      false,
+      "loading 阶段重复注入后控制台 grab.start() 仍须拦截新面板未保存编辑",
+    );
+    assert.equal(dropBtn.clicked, false);
+  }
+
+  // 2. 换课途中重新粘贴脚本，旧实例在途退选确认与选课点击仍继续延长共享冷却锁
+  {
+    const { window, document, advanceTime, reloadScript, mountTeachingClassRow, mountSelectedCourseRow } =
+      createInteractiveHarness();
+    const { dropBtn, modal, dropConfirmBtn } = mountSelectedCourseRow({ courseCode: "23306047" });
+    const { selectBtn } = mountTeachingClassRow({ courseCode: "23286514" });
+
+    mustGet(document, "cg-course-code").value = "23286514";
+    mustGet(document, "cg-replace-code").value = "23306047";
+    mustGet(document, "cg-add-course").click();
+
+    window.grab.start();
+    assert.equal(dropBtn.clicked, true);
+
+    await advanceTime(100);
+    reloadScript(); // t=100ms 重新粘贴覆盖为新实例，旧实例被 stop 但退选链路仍在途
+
+    await advanceTime(750); // t=850ms 旧实例点退选确认并续期共享锁
+    assert.equal(dropConfirmBtn.clicked, true);
+    document.body.removeChild(modal);
+
+    await advanceTime(3000); // t=3850ms 旧实例进入选课点击并将共享冷却续期至 t=8800ms
+    assert.equal(selectBtn.clicked, true);
+
+    await advanceTime(2150); // t=6000ms（已超过最初 4200ms，依赖旧实例续期保持锁定）
+    assert.equal(
+      mustGet(document, "cg-add-course").disabled,
+      true,
+      "t=6000ms 新面板仍应感知旧实例在途选课续期的共享冷却锁",
+    );
+
+    await advanceTime(3100); // t=9100ms 共享冷却有界到期解锁
+    assert.equal(mustGet(document, "cg-add-course").disabled, false);
+  }
+});
+
+test("外部增删改关闭行内草稿时输出明确告警、运行与定时并存时允许撤回定时及胶囊还原视口钳制", async () => {
+  const { window, document, advanceTime, getNowMs, dispatchDocumentEvent } =
+    createInteractiveHarness();
+
+  mustGet(document, "cg-course-code").value = "23286514";
+  mustGet(document, "cg-replace-code").value = "23306047";
+  mustGet(document, "cg-add-course").click();
+
+  // 1. 外部控制台 grab.addCourse 与静默数组修改关闭未保存编辑时均输出告警并恢复开始按钮可用
+  window.editCourseUI(0);
+  mustGet(document, "cg-edit-replace-0").value = "";
+  window.grab.addCourse("EXT_COURSE", 2);
+  assert.equal(document.getElementById("cg-edit-replace-0"), null);
+  assert.match(
+    mustGet(document, "cg-log-area").textContent,
+    /检测到课程列表已被外部修改，已关闭未保存的行内编辑/,
+  );
+  assert.equal(mustGet(document, "cg-start-btn").disabled, false);
+
+  mustGet(document, "cg-clear-log-btn").click();
+  window.editCourseUI(0);
+  window.grab.config.getCourses().push({ code: "SILENT_EXT", priority: 3 });
+  await advanceTime(1000);
+  assert.match(
+    mustGet(document, "cg-log-area").textContent,
+    /检测到课程列表已被外部修改，已关闭未保存的行内编辑/,
+  );
+  assert.equal(mustGet(document, "cg-start-btn").disabled, false);
+
+  // 2. 运行与定时并存时，面板 #cg-schedule-btn（⏰ 撤回）始终保持可用，撤回后不会到点重开
+  const futureStr = formatLocalDateTime(getNowMs() + 5000);
+  assert.equal(window.grab.schedule(futureStr), true);
+  window.grab.start();
+  assert.equal(window.grab.status().status.isRunning, true);
+
+  const scheduleBtn = mustGet(document, "cg-schedule-btn");
+  assert.equal(scheduleBtn.textContent, "⏰ 撤回");
+  assert.equal(scheduleBtn.disabled, false, "运行与定时并存时撤回按钮不得被禁用");
+
+  scheduleBtn.click(); // 撤回定时
+  window.grab.stop();
+  await advanceTime(6000);
+  assert.equal(window.grab.status().status.isRunning, false, "撤回定时后推进过原定时间不得自动重启");
+
+  // 3. 胶囊态拖至右下角边缘后还原展开，坐标自动按完整宽高重新钳制进视口内
+  const ui = mustGet(document, "courseGrabberUI");
+  const minBtn = mustGet(document, "cg-minimize-btn");
+  const header = ui.querySelector(".cg-header");
+
+  minBtn.click(); // 进入胶囊最小化态
+  ui.offsetWidth = 170;
+  ui.offsetHeight = 46;
+  header.onmousedown({ clientX: 820, clientY: 30, preventDefault() {}, target: header });
+  dispatchDocumentEvent("mousemove", { clientX: 1250, clientY: 790, preventDefault() {} });
+  dispatchDocumentEvent("mouseup", {});
+
+  ui.offsetWidth = 428;
+  ui.offsetHeight = 680;
+  minBtn.click(); // 还原完整面板
+  assert.ok(parseInt(ui.style.left, 10) <= 1280 - 428 - 8, `还原后 left(${ui.style.left}) 应钳制在视口内`);
+  assert.ok(parseInt(ui.style.top, 10) <= 800 - 680 - 8, `还原后 top(${ui.style.top}) 应按完整高度钳制在视口内`);
 });

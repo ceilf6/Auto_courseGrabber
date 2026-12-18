@@ -2472,6 +2472,10 @@
 
   // 创建UI控制面板
   function createUI() {
+    if (!isCurrentInstanceActive()) {
+      return;
+    }
+
     const existingUi = document.getElementById("courseGrabberUI");
     if (existingUi) {
       if (existingUi._cgInstanceId === currentInstanceId) {
@@ -3341,13 +3345,37 @@
           ? window.innerHeight
           : 800;
       const width = element.offsetWidth || 320;
+      const height = element.offsetHeight || 64;
       const minLeft = Math.min(8, vw - 80);
       const maxLeft = Math.max(minLeft, vw - Math.min(width, vw - 16) - 8);
-      const maxTop = Math.max(8, vh - 52);
+      const maxTop = Math.max(8, vh - Math.min(height, vh - 16) - 8);
       return {
         top: Math.min(Math.max(8, topVal), maxTop),
         left: Math.min(Math.max(minLeft, leftVal), maxLeft),
       };
+    }
+
+    element._cgReclamp = function () {
+      if (!element.style.left && !element.style.top) return;
+      const rawTop = parseInt(element.style.top, 10);
+      const rawLeft = parseInt(element.style.left, 10);
+      const curTop = !isNaN(rawTop) ? rawTop : element.offsetTop || 16;
+      const curLeft = !isNaN(rawLeft) ? rawLeft : element.offsetLeft || 16;
+      const clamped = clampToViewport(curTop, curLeft);
+      element.style.top = clamped.top + "px";
+      element.style.left = clamped.left + "px";
+      element.style.right = "auto";
+    };
+
+    if (
+      typeof window !== "undefined" &&
+      typeof window.addEventListener === "function"
+    ) {
+      window.addEventListener("resize", () => {
+        if (isCurrentInstanceActive() && typeof element._cgReclamp === "function") {
+          element._cgReclamp();
+        }
+      });
     }
 
     function dragMouseDown(e) {
@@ -3474,10 +3502,13 @@
       minimizeBtn.onclick = () => {
         const ui = document.getElementById("courseGrabberUI");
         if (!ui) return;
-        ui.classList.toggle("cg-minimized");
+        const nowMin = ui.classList.toggle("cg-minimized");
         minimizeBtn.textContent = ui.classList.contains("cg-minimized")
           ? "□"
           : "−";
+        if (!nowMin && typeof ui._cgReclamp === "function") {
+          ui._cgReclamp();
+        }
       };
     }
 
@@ -4060,7 +4091,6 @@
         clearInterval(uiStatusIntervalId);
         uiStatusIntervalId = null;
       }
-      uiLogHook = null;
       return;
     }
 
@@ -4125,20 +4155,35 @@
     const addBtn = document.getElementById("cg-add-course");
     if (addBtn) addBtn.disabled = Boolean(locked || hasUnsavedEdit);
     const scheduleBtn = document.getElementById("cg-schedule-btn");
-    if (scheduleBtn)
-      scheduleBtn.disabled = Boolean(isRunning || (!isScheduled && hasUnsavedEdit));
+    if (scheduleBtn) {
+      scheduleBtn.disabled = isScheduled
+        ? false
+        : Boolean(isRunning || hasUnsavedEdit);
+    }
 
     const currentListSig = serializeCourseList(TARGET_COURSES);
 
     if (editingCourseIndex !== null) {
-      if (
-        locked ||
+      const listChanged =
         currentListSig !== editingListBaseSig ||
         TARGET_COURSES[editingCourseIndex] !== editingTargetRef ||
-        serializeCourse(editingTargetRef) !== editingBaseSig
-      ) {
+        serializeCourse(editingTargetRef) !== editingBaseSig;
+      if (locked || listChanged) {
         resetInlineEditor();
         updateCourseList();
+        if (listChanged) {
+          addUILog(
+            "warning",
+            "检测到课程列表已被外部修改，已关闭未保存的行内编辑并刷新列表",
+            true,
+          );
+        }
+        const refreshedLocked = isCourseMutationLocked();
+        if (startBtn) startBtn.disabled = Boolean(isRunning || isScheduled);
+        if (addBtn) addBtn.disabled = refreshedLocked;
+        if (scheduleBtn) {
+          scheduleBtn.disabled = isScheduled ? false : Boolean(isRunning);
+        }
         return;
       }
     } else if (currentListSig !== lastRenderedCoursesSig) {
@@ -4240,16 +4285,11 @@
   }
 
   // 注册内部日志钩子、保持 window.log 纯别名兼容并统一保护公开启动/定时入口
-  function interceptLogs() {
+  function bindRuntimeLogHook() {
     uiLogHook = function (type, message, courseCode) {
-      if (!isCurrentInstanceActive()) {
-        uiLogHook = null;
-        return;
-      }
-
       const msgStr = String(message == null ? "" : message);
 
-      // 1. 分段单调有界续期在途选退课保护锁（跨实例共享）
+      // 1. 分段单调有界续期在途选退课保护锁（跨实例共享：即使旧实例已被新粘贴替换，旧在途回调仍持续续期全局冷却锁）
       if (
         msgStr.startsWith("🔄 检测到需要替换课程 ") ||
         msgStr === "找到退选按钮，正在点击..."
@@ -4265,6 +4305,11 @@
         msgStr === "已点击确认按钮"
       ) {
         extendMutationCooldown(Date.now() + 5000);
+      }
+
+      // 旧实例仅允许更新共享冷却锁，严禁再向当前 DOM 面板写入或触发旧状态刷新
+      if (!isCurrentInstanceActive()) {
+        return;
       }
 
       const isSyncMilestone =
@@ -4303,12 +4348,24 @@
         });
       }
     };
+  }
 
+  function interceptLogs() {
+    if (!isCurrentInstanceActive()) {
+      return;
+    }
+    bindRuntimeLogHook();
     window.log = log;
 
     if (window.grab) {
-      const rawStart = window.grab.start;
-      if (typeof rawStart === "function" && !rawStart._cgEditGuarded) {
+      const baseStart =
+        (window.grab.start && window.grab.start._cgRawStart) ||
+        window.grab.start;
+      if (
+        typeof baseStart === "function" &&
+        (!window.grab.start ||
+          window.grab.start._cgGuardInstanceId !== currentInstanceId)
+      ) {
         const guardedStart = function (...args) {
           if (editingCourseIndex !== null) {
             log(
@@ -4317,9 +4374,10 @@
             );
             return false;
           }
-          return rawStart.apply(this, args);
+          return baseStart.apply(this, args);
         };
-        guardedStart._cgEditGuarded = true;
+        guardedStart._cgRawStart = baseStart;
+        guardedStart._cgGuardInstanceId = currentInstanceId;
         window.grab.start = guardedStart;
       }
 
@@ -4464,6 +4522,9 @@
     }
   }
 
+  // 脚本加载即注册日志钩子与公开接口保护，确保 DOMContentLoaded 前及跨实例在途续期即时生效
+  interceptLogs();
+
   // 自动创建UI
   if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", createUI);
@@ -4473,8 +4534,9 @@
 
   // 提供手动显示UI的方法
   window.showGrabberUI = () => {
+    if (!isCurrentInstanceActive()) return;
     const ui = document.getElementById("courseGrabberUI");
-    if (ui) {
+    if (ui && ui._cgInstanceId === currentInstanceId) {
       ui.style.display = "flex";
     } else {
       createUI();
