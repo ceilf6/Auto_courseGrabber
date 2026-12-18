@@ -3,11 +3,13 @@
 [![License](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![JavaScript](https://img.shields.io/badge/language-JavaScript-yellow.svg)](https://developer.mozilla.org/en-US/docs/Web/JavaScript)
 [![Version](https://img.shields.io/badge/version-2.4.0-green.svg)](https://github.com/ceilf6/Auto_courseGrabber)
-[![Status](https://img.shields.io/badge/status-archived-orange.svg)](#📌-仓库归档说明archive-notice)
+[![Status](https://img.shields.io/badge/status-archived-orange.svg)](#archive-notice)
 
 面向**正方教务系统选课页面**的 JavaScript 自动选课辅助脚本。支持多课程并发选课、课程名或课号检索、时间/教师筛选、换课、定时开抢与图形化控制台。
 
 > 正在搜索“正方教务系统自动选课”“正方教务系统抢课脚本”“新正方教务管理系统定时选课”？请先阅读下方的归档说明与适用范围，再按快速开始使用或 Fork 适配。
+
+<a id="archive-notice"></a>
 
 ## 📌 仓库归档说明（Archive Notice）
 
@@ -15,7 +17,7 @@
 
 为了不辜负大家一千多个 Star 的关注与支持，在归档前我对本项目做了一轮终版打磨（**v2.4.0 归档收官版**）：在不改动任何核心选课检索与判定逻辑、确保原有功能零回归的前提下，全面升级了图形化控制台界面（首屏紧凑布局、底部常驻主控坞、实时状态指标、行内无弹窗课程编辑、滑窗折叠运行日志、胶囊态最小化及宿主扫描防污染保护），并补齐了自动化回归测试。
 
-归档后本仓库将转为只读开源基线，不再接收新的 Issue 与 Pull Request。由于各高校正方教务系统的版本、页面 DOM 结构与选课规则往往存在定制差异，**欢迎大家直接 Fork 本仓库，根据自己学校的选课系统自由修改和二次开发！** 具体适配切入点请参考文末的 [🍴 Fork 与各校二次开发指南](#🍴-fork-与各校二次开发指南)。感谢一路以来所有使用、反馈和提交代码的同学！🌹
+归档后本仓库将转为只读开源基线，不再接收新的 Issue 与 Pull Request。由于各高校正方教务系统的版本、页面 DOM 结构与选课规则往往存在定制差异，**欢迎大家直接 Fork 本仓库，根据自己学校的选课系统自由修改和二次开发！** 具体适配切入点请参考文末的 [🍴 Fork 与各校二次开发指南](#fork-guide)。感谢一路以来所有使用、反馈和提交代码的同学！🌹
 
 ---
 
@@ -316,6 +318,8 @@ A: 请以[高校覆盖记录](docs/zhengfang-university-coverage.md)中的证据
 
 **Q: 新正方教务管理系统可以定时选课吗？**
 A: 可以设置定时开抢；但须在选课开放前登录，并保持目标课程出现在页面中。不同学校对开放时间、选课规则和请求频率的要求不同，请遵守本校规定。
+
+<a id="fork-guide"></a>
 
 ## 🍴 Fork 与各校二次开发指南
 

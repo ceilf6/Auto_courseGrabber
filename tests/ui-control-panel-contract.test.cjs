@@ -531,10 +531,13 @@ function createInteractiveHarness() {
   searchBtn.textContent = "查询";
   body.appendChild(searchBtn);
 
+  const docListeners = new Map();
   const document = {
     readyState: "complete",
     head,
     body,
+    onmousemove: null,
+    onmouseup: null,
     createElement(tag) {
       return new MockElement(tag);
     },
@@ -547,9 +550,23 @@ function createInteractiveHarness() {
     querySelector(selector) {
       return body.querySelector(selector);
     },
-    addEventListener() {},
-    removeEventListener() {},
+    addEventListener(type, fn) {
+      if (!docListeners.has(type)) docListeners.set(type, new Set());
+      docListeners.get(type).add(fn);
+    },
+    removeEventListener(type, fn) {
+      if (docListeners.has(type)) docListeners.get(type).delete(fn);
+    },
   };
+
+  function dispatchDocumentEvent(type, event = {}) {
+    const set = docListeners.get(type);
+    if (set) {
+      for (const fn of Array.from(set)) {
+        fn(event);
+      }
+    }
+  }
 
   function FakeDate(...args) {
     if (!new.target) {
@@ -638,7 +655,7 @@ function createInteractiveHarness() {
     addEventListener() {},
   };
 
-  vm.runInNewContext(source, {
+  const sandboxContext = {
     window,
     document,
     console: { log() {}, warn() {}, error() {}, table() {} },
@@ -661,7 +678,13 @@ function createInteractiveHarness() {
     JSON,
     Set,
     Map,
-  });
+  };
+
+  function reloadScript(customSource = source) {
+    vm.runInNewContext(customSource, sandboxContext);
+  }
+
+  reloadScript();
 
   function mountTeachingClassRow({
     courseCode = "23306047",
@@ -737,6 +760,8 @@ function createInteractiveHarness() {
     document,
     searchBtn,
     advanceTime,
+    reloadScript,
+    dispatchDocumentEvent,
     getNowMs: () => nowMs,
     getAlerts: () => alerts,
     getConfirmCalls: () => confirmCalls,
@@ -1099,4 +1124,122 @@ test("定时开抢倒计时归零自动开抢后，#cg-schedule-btn 事件正确
     "首次定时触发并停机后，再次点击设定按钮应重新进入倒计时而非误调取消",
   );
   assert.equal(scheduleBtn.textContent, "⏰ 撤回");
+});
+
+test("行内编辑未保存时拦截启动与定时设定，防止静默使用旧换课配置", () => {
+  const { window, document, getNowMs } = createInteractiveHarness();
+
+  mustGet(document, "cg-course-code").value = "23286514";
+  mustGet(document, "cg-replace-code").value = "23306047";
+  mustGet(document, "cg-add-course").click();
+
+  window.editCourseUI(0);
+  mustGet(document, "cg-edit-replace-0").value = "";
+
+  const startBtn = mustGet(document, "cg-start-btn");
+  const scheduleBtn = mustGet(document, "cg-schedule-btn");
+  assert.equal(startBtn.disabled, true, "未保存编辑期间应禁用开始按钮");
+  assert.equal(scheduleBtn.disabled, true, "未保存编辑期间应禁用定时设定按钮");
+
+  startBtn.click();
+  assert.equal(window.grab.status().status.isRunning, false, "未保存编辑期间点击开始不得启动抢课");
+
+  mustGet(document, "cg-schedule-time").value = formatLocalDateTime(getNowMs() + 10000);
+  scheduleBtn.click();
+  assert.notEqual(mustGet(document, "cg-timer-display").style.display, "block", "未保存编辑期间不得启动定时");
+  assert.equal(
+    window.grab.schedule(formatLocalDateTime(getNowMs() + 10000)),
+    true, // grab.schedule calls setScheduledStart which returns false while timerDisplay remains hidden
+  );
+  assert.notEqual(mustGet(document, "cg-timer-display").style.display, "block");
+
+  window.saveCourseEditUI(0);
+  assert.equal(window.grab.config.getCourses()[0].replaceCode, undefined, "保存后应清除旧替换课号");
+  assert.equal(startBtn.disabled, false);
+  startBtn.click();
+  assert.equal(window.grab.status().status.isRunning, true);
+  window.grab.stop();
+});
+
+test("同一窗口重复粘贴加载脚本后重建面板绑定并淘汰旧刷新定时器", async () => {
+  const { window, document, advanceTime, reloadScript } = createInteractiveHarness();
+
+  mustGet(document, "cg-course-code").value = "OLD_COURSE";
+  mustGet(document, "cg-add-course").click();
+
+  // 模拟用户在控制台再次粘贴整份脚本
+  reloadScript();
+
+  assert.equal(window.grab.config.getCourses().length, 0, "新实例课程列表应独立");
+  mustGet(document, "cg-course-code").value = "NEW_23286514";
+  mustGet(document, "cg-add-course").click();
+  assert.equal(window.grab.config.getCourses().length, 1);
+
+  mustGet(document, "cg-start-btn").click();
+  assert.equal(window.grab.status().status.isRunning, true);
+  assert.equal(mustGet(document, "cg-stop-btn").disabled, false);
+
+  // 推进超过 2 秒，确保旧实例遗留定时器已自检退出、不会把新面板的停止按钮覆盖成 disabled
+  await advanceTime(2500);
+  assert.equal(mustGet(document, "cg-stop-btn").disabled, false, "旧实例定时器不得覆盖新面板停止按钮状态");
+  assert.match(mustGet(document, "cg-log-area").textContent, /NEW_23286514/);
+
+  mustGet(document, "cg-stop-btn").click();
+  assert.equal(window.grab.status().status.isRunning, false);
+  assert.equal(mustGet(document, "cg-stop-btn").disabled, true);
+});
+
+test("拖拽面板结束后不清空宿主页面原有的 document.onmousemove / onmouseup 处理器", () => {
+  const { document, dispatchDocumentEvent } = createInteractiveHarness();
+  const hostMove = () => "host-move";
+  const hostUp = () => "host-up";
+  document.onmousemove = hostMove;
+  document.onmouseup = hostUp;
+
+  const ui = mustGet(document, "courseGrabberUI");
+  const header = ui.querySelector(".cg-header");
+  assert.ok(header && typeof header.onmousedown === "function");
+
+  header.onmousedown({ clientX: 900, clientY: 30, preventDefault() {}, target: header });
+  dispatchDocumentEvent("mousemove", { clientX: 700, clientY: 60, preventDefault() {} });
+  dispatchDocumentEvent("mouseup", {});
+
+  assert.equal(document.onmousemove, hostMove, "现代事件监听路径不得清空宿主 document.onmousemove");
+  assert.equal(document.onmouseup, hostUp, "现代事件监听路径不得清空宿主 document.onmouseup");
+});
+
+test("行内编辑保留显式空数组过滤器语义，且中文输入法组合态 Enter 不误触发添加课程", () => {
+  const globalFilterSource = source.replace(
+    "const GLOBAL_TIME_FILTER = [];",
+    'const GLOBAL_TIME_FILTER = ["星期五"];',
+  );
+  const { window, document, reloadScript } = createInteractiveHarness();
+  reloadScript(globalFilterSource);
+
+  // 1. 中文输入法组合态 Enter（isComposing 与 keyCode 229）不误提交
+  const codeInput = mustGet(document, "cg-course-code");
+  codeInput.value = "机器学习";
+  codeInput.onkeydown({ key: "Enter", isComposing: true, keyCode: 13, preventDefault() {} });
+  codeInput.onkeydown({ key: "Enter", isComposing: false, keyCode: 229, preventDefault() {} });
+  assert.equal(window.grab.config.getCourses().length, 0, "输入法组合选词期间按 Enter 不得误提交");
+  assert.equal(codeInput.value, "机器学习");
+
+  codeInput.onkeydown({ key: "Enter", isComposing: false, keyCode: 13, preventDefault() {} });
+  assert.equal(window.grab.config.getCourses().length, 1, "普通 Enter 应正常提交添加课程");
+  assert.match(mustGet(document, "cg-course-list").textContent, /星期五 \(全局\)/);
+
+  // 2. 显式空数组过滤器（覆盖非空全局过滤器）仅修改优先级保存后仍保持显式 []
+  window.grab.config.setCourses([
+    { code: "EXPLICIT_NO_FILTER", priority: 1, timeFilter: [], teacherFilter: [] },
+  ]);
+  window.editCourseUI(0);
+  mustGet(document, "cg-edit-priority-0").value = "3";
+  window.saveCourseEditUI(0);
+
+  const saved = window.grab.config.getCourses()[0];
+  assert.equal(saved.priority, 3);
+  assert.equal(Object.prototype.hasOwnProperty.call(saved, "timeFilter"), true);
+  assert.deepEqual(Array.from(saved.timeFilter), []);
+  assert.equal(Object.prototype.hasOwnProperty.call(saved, "teacherFilter"), true);
+  assert.deepEqual(Array.from(saved.teacherFilter), []);
 });
