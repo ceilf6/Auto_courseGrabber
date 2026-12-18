@@ -171,3 +171,932 @@ test("UI 注入后仍可添加课程、最小化和关闭", () => {
   close.onclick();
   assert.equal(ui.style.display, "none");
 });
+
+// ========== 交互式可控时钟与全树 DOM 回归测试夹具 ==========
+
+const VOID_TAGS = new Set(["INPUT", "BR", "HR", "IMG", "META", "LINK", "PATH", "CIRCLE", "RECT", "LINE", "POLYLINE", "POLYGON"]);
+
+function decodeHtmlEntities(str) {
+  return String(str)
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&amp;/g, "&");
+}
+
+function parseAttributes(attrString) {
+  const attrs = {};
+  const attrRegex = /([a-zA-Z0-9_:-]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>/]+)))?/g;
+  for (const match of attrString.matchAll(attrRegex)) {
+    const name = match[1];
+    const rawVal = match[2] ?? match[3] ?? match[4] ?? "";
+    attrs[name] = decodeHtmlEntities(rawVal);
+  }
+  return attrs;
+}
+
+function matchesCompoundSelector(el, compound) {
+  if (!el || el.nodeType !== 1) return false;
+  if (compound === "*") return true;
+
+  let rest = compound;
+  const tagMatch = rest.match(/^[a-zA-Z][a-zA-Z0-9-]*/);
+  if (tagMatch) {
+    if (el.tagName !== tagMatch[0].toUpperCase()) return false;
+    rest = rest.slice(tagMatch[0].length);
+  }
+
+  const tokenRegex = /#([a-zA-Z0-9_-]+)|\.([a-zA-Z0-9_-]+)|\[([a-zA-Z0-9_:-]+)(?:([*^]?=)(?:"([^"]*)"|'([^']*)'|([^\]]*)))?\]/g;
+  let matchedLen = 0;
+  for (const m of rest.matchAll(tokenRegex)) {
+    matchedLen += m[0].length;
+    if (m[1]) {
+      if (el.id !== m[1]) return false;
+    } else if (m[2]) {
+      const classes = String(el.className || "").split(/\s+/).filter(Boolean);
+      if (!classes.includes(m[2])) return false;
+    } else if (m[3]) {
+      const attrName = m[3];
+      const op = m[4];
+      const expected = m[5] ?? m[6] ?? m[7] ?? "";
+      const hasPropHandler = attrName === "onclick" && typeof el.onclick === "function";
+      const actual = el.getAttribute(attrName);
+      if (!op) {
+        if (actual === null && !hasPropHandler) return false;
+      } else {
+        const strActual = actual === null ? "" : String(actual);
+        if (op === "=" && strActual !== expected) return false;
+        if (op === "*=" && !strActual.includes(expected)) return false;
+        if (op === "^=" && !strActual.startsWith(expected)) return false;
+      }
+    }
+  }
+
+  return matchedLen === rest.length;
+}
+
+function matchesSingleSelector(el, selector) {
+  const parts = selector.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return false;
+  if (!matchesCompoundSelector(el, parts[parts.length - 1])) return false;
+
+  let current = el.parentElement;
+  for (let i = parts.length - 2; i >= 0; i--) {
+    while (current && !matchesCompoundSelector(current, parts[i])) {
+      current = current.parentElement;
+    }
+    if (!current) return false;
+    current = current.parentElement;
+  }
+  return true;
+}
+
+function createInteractiveHarness() {
+  const elementsById = new Map();
+  let nowMs = Date.parse("2026-12-18T12:00:00Z");
+  let nextTimerId = 1;
+  const timers = new Map();
+  const alerts = [];
+  let confirmCalls = 0;
+  let promptCalls = 0;
+
+  class RichClassList {
+    constructor(owner) {
+      this.owner = owner;
+    }
+    _set() {
+      return new Set(String(this.owner._className || "").split(/\s+/).filter(Boolean));
+    }
+    _sync(set) {
+      this.owner._className = Array.from(set).join(" ");
+    }
+    add(...names) {
+      const s = this._set();
+      names.forEach((n) => s.add(n));
+      this._sync(s);
+    }
+    remove(...names) {
+      const s = this._set();
+      names.forEach((n) => s.delete(n));
+      this._sync(s);
+    }
+    toggle(name) {
+      const s = this._set();
+      if (s.has(name)) {
+        s.delete(name);
+        this._sync(s);
+        return false;
+      }
+      s.add(name);
+      this._sync(s);
+      return true;
+    }
+    contains(name) {
+      return this._set().has(name);
+    }
+  }
+
+  class MockTextNode {
+    constructor(text) {
+      this.nodeType = 3;
+      this.text = text;
+      this.parentElement = null;
+    }
+    get textContent() {
+      return this.text;
+    }
+    set textContent(v) {
+      this.text = String(v);
+    }
+  }
+
+  class MockElement {
+    constructor(tagName = "DIV", attrs = {}) {
+      this.nodeType = 1;
+      this.tagName = String(tagName).toUpperCase();
+      this.attrs = { ...attrs };
+      this._id = attrs.id || "";
+      this._className = attrs.class || "";
+      this.style = {};
+      this.classList = new RichClassList(this);
+      this.value = attrs.value !== undefined ? attrs.value : "";
+      this.disabled = Object.prototype.hasOwnProperty.call(attrs, "disabled");
+      this.children = [];
+      this._nodes = [];
+      this.parentElement = null;
+      this.onclick = null;
+      this.onkeydown = null;
+      this.oninput = null;
+      this.onmousedown = null;
+      this.clicked = false;
+      this.clickCount = 0;
+      this.scrollTop = 0;
+      this.scrollHeight = 0;
+      this.offsetTop = 20;
+      this.offsetLeft = 800;
+      this.offsetWidth = 440;
+      this.offsetParent = {};
+      this._innerHTML = "";
+      if (this._id) {
+        elementsById.set(this._id, this);
+      }
+    }
+
+    get id() {
+      return this._id;
+    }
+    set id(val) {
+      if (this._id && elementsById.get(this._id) === this) {
+        elementsById.delete(this._id);
+      }
+      this._id = String(val || "");
+      this.attrs.id = this._id;
+      if (this._id) {
+        elementsById.set(this._id, this);
+      }
+    }
+
+    get className() {
+      return this._className;
+    }
+    set className(val) {
+      this._className = String(val || "");
+      this.attrs.class = this._className;
+    }
+
+    get firstChild() {
+      return this.children[0] || null;
+    }
+    get lastChild() {
+      return this.children[this.children.length - 1] || null;
+    }
+
+    get textContent() {
+      if (this.tagName === "INPUT") return "";
+      return this._nodes.map((n) => n.textContent).join("");
+    }
+    set textContent(val) {
+      this._unregisterSubtreeIds();
+      this.children = [];
+      this._nodes = val === "" || val == null ? [] : [new MockTextNode(String(val))];
+      this._innerHTML = String(val == null ? "" : val);
+    }
+
+    _unregisterSubtreeIds() {
+      for (const child of this.children) {
+        if (child._id && elementsById.get(child._id) === child) {
+          elementsById.delete(child._id);
+        }
+        child._unregisterSubtreeIds();
+      }
+    }
+
+    get innerHTML() {
+      return this._innerHTML;
+    }
+    set innerHTML(html) {
+      const str = String(html == null ? "" : html);
+      this._unregisterSubtreeIds();
+      this.children = [];
+      this._nodes = [];
+      this._innerHTML = str;
+      if (!str) return;
+
+      const stack = [this];
+      const tokenRe = /<!--[\s\S]*?-->|<(\/?)([a-zA-Z][a-zA-Z0-9-]*)([^>]*)>|([^<]+)/g;
+      for (const m of str.matchAll(tokenRe)) {
+        if (m[0].startsWith("<!--")) continue;
+        const current = stack[stack.length - 1];
+        if (m[4] !== undefined) {
+          const txt = decodeHtmlEntities(m[4]);
+          current._nodes.push(new MockTextNode(txt));
+        } else {
+          const isClosing = m[1] === "/";
+          const tag = m[2].toUpperCase();
+          const rawAttrs = m[3] || "";
+          const selfClosing = /\/\s*$/.test(rawAttrs) || VOID_TAGS.has(tag);
+          if (isClosing) {
+            if (stack.length > 1 && stack[stack.length - 1].tagName === tag) {
+              stack.pop();
+            }
+          } else {
+            const attrs = parseAttributes(rawAttrs);
+            const child = new MockElement(tag, attrs);
+            child.parentElement = current;
+            current.children.push(child);
+            current._nodes.push(child);
+            if (!selfClosing) {
+              stack.push(child);
+            }
+          }
+        }
+      }
+    }
+
+    appendChild(child) {
+      if (child.parentElement) {
+        child.parentElement.removeChild(child);
+      }
+      child.parentElement = this;
+      this.children.push(child);
+      this._nodes.push(child);
+      if (child._id) {
+        elementsById.set(child._id, child);
+      }
+      return child;
+    }
+
+    removeChild(child) {
+      const idx = this.children.indexOf(child);
+      if (idx !== -1) {
+        this.children.splice(idx, 1);
+      }
+      const nIdx = this._nodes.indexOf(child);
+      if (nIdx !== -1) {
+        this._nodes.splice(nIdx, 1);
+      }
+      if (child._id && elementsById.get(child._id) === child) {
+        elementsById.delete(child._id);
+      }
+      if (child._unregisterSubtreeIds) {
+        child._unregisterSubtreeIds();
+      }
+      child.parentElement = null;
+      return child;
+    }
+
+    getAttribute(name) {
+      if (name === "id") return this._id || null;
+      if (name === "class") return this._className || null;
+      return Object.prototype.hasOwnProperty.call(this.attrs, name) ? this.attrs[name] : null;
+    }
+
+    setAttribute(name, val) {
+      const str = String(val);
+      this.attrs[name] = str;
+      if (name === "id") this.id = str;
+      if (name === "class") this._className = str;
+      if (name === "value") this.value = str;
+    }
+
+    click() {
+      this.clicked = true;
+      this.clickCount += 1;
+      if (typeof this.onclick === "function") {
+        this.onclick({ target: this, preventDefault() {}, stopPropagation() {} });
+      }
+    }
+
+    matches(selector) {
+      const groups = String(selector || "").split(",").map((s) => s.trim()).filter(Boolean);
+      return groups.some((g) => matchesSingleSelector(this, g));
+    }
+
+    closest(selector) {
+      let cur = this;
+      while (cur && cur.nodeType === 1) {
+        if (cur.matches(selector)) return cur;
+        cur = cur.parentElement;
+      }
+      return null;
+    }
+
+    querySelectorAll(selector) {
+      const groups = String(selector || "").split(",").map((s) => s.trim()).filter(Boolean);
+      if (groups.length === 0) return [];
+      const results = [];
+      const seen = new Set();
+      const walk = (node) => {
+        for (const child of node.children) {
+          if (!seen.has(child) && groups.some((g) => matchesSingleSelector(child, g))) {
+            seen.add(child);
+            results.push(child);
+          }
+          walk(child);
+        }
+      };
+      walk(this);
+      return results;
+    }
+
+    querySelector(selector) {
+      return this.querySelectorAll(selector)[0] || null;
+    }
+  }
+
+  const head = new MockElement("HEAD");
+  const body = new MockElement("BODY");
+  const searchBtn = new MockElement("BUTTON", { onclick: "searchCourses()" });
+  searchBtn.textContent = "查询";
+  body.appendChild(searchBtn);
+
+  const document = {
+    readyState: "complete",
+    head,
+    body,
+    createElement(tag) {
+      return new MockElement(tag);
+    },
+    getElementById(id) {
+      return elementsById.get(id) || null;
+    },
+    querySelectorAll(selector) {
+      return body.querySelectorAll(selector);
+    },
+    querySelector(selector) {
+      return body.querySelector(selector);
+    },
+    addEventListener() {},
+    removeEventListener() {},
+  };
+
+  function FakeDate(...args) {
+    if (!new.target) {
+      return new Date(nowMs).toString();
+    }
+    if (args.length === 0) {
+      return new Date(nowMs);
+    }
+    return new Date(...args);
+  }
+  FakeDate.now = () => nowMs;
+  FakeDate.parse = Date.parse;
+  FakeDate.UTC = Date.UTC;
+  FakeDate.prototype = Date.prototype;
+
+  function setTimeoutFn(cb, ms = 0) {
+    const id = nextTimerId++;
+    timers.set(id, { id, cb, dueAt: nowMs + Math.max(0, Number(ms) || 0), interval: null });
+    return id;
+  }
+  function clearTimeoutFn(id) {
+    timers.delete(id);
+  }
+  function setIntervalFn(cb, ms = 0) {
+    const step = Math.max(1, Number(ms) || 1);
+    const id = nextTimerId++;
+    timers.set(id, { id, cb, dueAt: nowMs + step, interval: step });
+    return id;
+  }
+  function clearIntervalFn(id) {
+    timers.delete(id);
+  }
+
+  async function advanceTime(deltaMs) {
+    const targetMs = nowMs + deltaMs;
+    let guard = 0;
+    while (guard++ < 50000) {
+      let earliest = null;
+      for (const task of timers.values()) {
+        if (task.dueAt <= targetMs) {
+          if (!earliest || task.dueAt < earliest.dueAt || (task.dueAt === earliest.dueAt && task.id < earliest.id)) {
+            earliest = task;
+          }
+        }
+      }
+      if (!earliest) break;
+      nowMs = earliest.dueAt;
+      if (earliest.interval !== null) {
+        earliest.dueAt = nowMs + earliest.interval;
+      } else {
+        timers.delete(earliest.id);
+      }
+      earliest.cb();
+      await Promise.resolve();
+      await Promise.resolve();
+    }
+    nowMs = targetMs;
+    await Promise.resolve();
+    await Promise.resolve();
+  }
+
+  const alertFn = (msg) => {
+    alerts.push(String(msg));
+  };
+  const confirmFn = () => {
+    confirmCalls += 1;
+    return true;
+  };
+  const promptFn = () => {
+    promptCalls += 1;
+    return null;
+  };
+  const getComputedStyleFn = (el) => ({
+    display: (el && el.style && el.style.display) || "block",
+    visibility: (el && el.style && el.style.visibility) || "visible",
+  });
+
+  const window = {
+    document,
+    innerWidth: 1280,
+    innerHeight: 800,
+    alert: alertFn,
+    confirm: confirmFn,
+    prompt: promptFn,
+    getComputedStyle: getComputedStyleFn,
+    addEventListener() {},
+  };
+
+  vm.runInNewContext(source, {
+    window,
+    document,
+    console: { log() {}, warn() {}, error() {}, table() {} },
+    setTimeout: setTimeoutFn,
+    clearTimeout: clearTimeoutFn,
+    setInterval: setIntervalFn,
+    clearInterval: clearIntervalFn,
+    alert: alertFn,
+    confirm: confirmFn,
+    prompt: promptFn,
+    Date: FakeDate,
+    Promise,
+    Math,
+    Array,
+    Object,
+    String,
+    Number,
+    Boolean,
+    RegExp,
+    JSON,
+    Set,
+    Map,
+  });
+
+  function mountTeachingClassRow({
+    courseCode = "23306047",
+    className = "计算机控制-0001",
+    teacher = "【鲍向东】讲师",
+    timeInfo = "星期一第1-2节",
+    capacity = "36/50",
+  } = {}) {
+    const table = new MockElement("TABLE");
+    const tbody = new MockElement("TBODY");
+    const row = new MockElement("TR", { class: "body_tr" });
+
+    const tdCode = new MockElement("TD", { class: "kch_id" });
+    tdCode.textContent = courseCode;
+    const tdName = new MockElement("TD", { class: "jxbmc" });
+    tdName.textContent = className;
+    const tdTeacher = new MockElement("TD", { class: "jsxmzc" });
+    tdTeacher.textContent = teacher;
+    const tdTime = new MockElement("TD", { class: "sksj" });
+    tdTime.textContent = timeInfo;
+    const tdCap = new MockElement("TD", { class: "rsxx" });
+    tdCap.textContent = capacity;
+    const tdAct = new MockElement("TD", { class: "an" });
+    const selectBtn = new MockElement("BUTTON", { onclick: "chooseCourseZzxk()" });
+    selectBtn.textContent = "选课";
+    tdAct.appendChild(selectBtn);
+
+    row.appendChild(tdCode);
+    row.appendChild(tdName);
+    row.appendChild(tdTeacher);
+    row.appendChild(tdTime);
+    row.appendChild(tdCap);
+    row.appendChild(tdAct);
+    tbody.appendChild(row);
+    table.appendChild(tbody);
+    body.appendChild(table);
+    return { table, row, selectBtn };
+  }
+
+  function mountSelectedCourseRow({ courseCode = "23306047", courseName = "保底课程" } = {}) {
+    const outer = new MockElement("DIV", {
+      id: `right_${courseCode}`,
+      class: "outer_xkxx_list",
+    });
+    const h6 = new MockElement("H6");
+    h6.textContent = `(${courseCode})${courseName} - 2.0 学分`;
+    const ul = new MockElement("UL", { id: `right_ul_${courseCode}` });
+    const input = new MockElement("INPUT", { name: "right_kchid", value: courseCode });
+    const li = new MockElement("LI", { id: `right_jxb_${courseCode}`, class: "list-group-item" });
+    const dropBtn = new MockElement("BUTTON", { onclick: "cancelCourseZzxk()" });
+    dropBtn.textContent = "退选";
+    li.appendChild(dropBtn);
+    ul.appendChild(input);
+    ul.appendChild(li);
+    outer.appendChild(h6);
+    outer.appendChild(ul);
+    body.appendChild(outer);
+
+    const modal = new MockElement("DIV", { class: "bootbox", role: "dialog" });
+    const modalMsg = new MockElement("DIV");
+    modalMsg.textContent = "你是否退选该课程？";
+    const dropConfirmBtn = new MockElement("BUTTON", { "data-bb-handler": "ok" });
+    dropConfirmBtn.textContent = "确定";
+    modal.appendChild(modalMsg);
+    modal.appendChild(dropConfirmBtn);
+    body.appendChild(modal);
+
+    return { outer, dropBtn, modal, dropConfirmBtn };
+  }
+
+  return {
+    window,
+    document,
+    searchBtn,
+    advanceTime,
+    getNowMs: () => nowMs,
+    getAlerts: () => alerts,
+    getConfirmCalls: () => confirmCalls,
+    getPromptCalls: () => promptCalls,
+    mountTeachingClassRow,
+    mountSelectedCourseRow,
+  };
+}
+
+function mustGet(document, id) {
+  const el = document.getElementById(id);
+  assert.ok(el, `缺少必需的 DOM 节点 #${id}`);
+  return el;
+}
+
+function formatLocalDateTime(ms) {
+  const d = new Date(ms);
+  const pad = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+}
+
+test("运行日志桥接至面板、真实多轮空轮询零增长折叠并支持一键清空", async () => {
+  const { window, document, searchBtn, advanceTime } = createInteractiveHarness();
+
+  mustGet(document, "cg-course-code").value = "23286514";
+  mustGet(document, "cg-add-course").click();
+  mustGet(document, "cg-course-code").value = "23306050";
+  mustGet(document, "cg-add-course").click();
+
+  window.grab.start();
+  await advanceTime(3500);
+  assert.equal(searchBtn.clicked, true, "第 3 轮应真实触发搜索按钮刷新");
+
+  const logArea = mustGet(document, "cg-log-area");
+  assert.ok(logArea.children.length > 0, "运行日志应桥接至 #cg-log-area");
+  const baselineCount = logArea.children.length;
+
+  await advanceTime(4000);
+  assert.equal(
+    logArea.children.length,
+    baselineCount,
+    "持续无事件空轮询期间日志节点数应保持零增长",
+  );
+
+  const allLogTexts = logArea.children.map((c) => c.textContent);
+  assert.equal(
+    allLogTexts.some((t) => /第 \d+ 次尝试抢课/.test(t)),
+    false,
+    "轮询心跳不应直接刷入面板日志区",
+  );
+  assert.equal(
+    allLogTexts.some((t) => /×\d+/.test(t)),
+    true,
+    "重复的轮询/刷新日志应显示 ×N 折叠计数",
+  );
+
+  const beforeSingle = logArea.children.length;
+  assert.equal(typeof window.log, "function");
+  window.log("单次外部兼容日志检查", "info");
+  assert.equal(logArea.children.length, beforeSingle + 1, "window.log 不应双写日志");
+
+  const clearBtn = mustGet(document, "cg-clear-log-btn");
+  clearBtn.click();
+  assert.equal(logArea.children.length, 0, "点击清空按钮后日志区应清空");
+});
+
+test("真实冲突链路、状态统计与用户敏感词输入下宿主全树扫描零自污染", async () => {
+  const { window, document, advanceTime, mountTeachingClassRow } = createInteractiveHarness();
+  const { selectBtn } = mountTeachingClassRow({
+    courseCode: "23306047",
+    className: "计算机控制-0001",
+  });
+
+  const hostConflictToast = document.createElement("DIV");
+  hostConflictToast.textContent = "所选教学班的上课时间与其他教学班有冲突";
+  document.body.appendChild(hostConflictToast);
+
+  // 第 1 门课无过滤器，确保真实点击选课并进入冲突检测
+  mustGet(document, "cg-course-code").value = "23306047";
+  mustGet(document, "cg-course-priority").value = "1";
+  mustGet(document, "cg-add-course").click();
+
+  // 第 2 门课包含长短敏感词与 HTML 特殊字符
+  mustGet(document, "cg-course-code").value = "时间冲突专题 & <测试>";
+  mustGet(document, "cg-course-priority").value = "2";
+  mustGet(document, "cg-time-filter").value = "时间有冲突,上课时间与其他教学班有冲突";
+  mustGet(document, "cg-add-course").click();
+
+  window.log("所选教学班的上课时间与其他教学班有冲突", "warning");
+  window.grab.start();
+
+  await advanceTime(600);
+  assert.equal(selectBtn.clicked, true, "第 1 门课应真实点击选课按钮");
+
+  window.grab.status();
+  document.body.removeChild(hostConflictToast);
+
+  await advanceTime(1600);
+  assert.equal(
+    mustGet(document, "cg-course-state-0").textContent,
+    "排课受阻",
+    "全部教学班冲突移出后卡片徽章应显示排课受阻",
+  );
+
+  window.grab.stop();
+  assert.equal(
+    mustGet(document, "cg-course-state-0").textContent,
+    "排课受阻",
+    "停机后冲突诊断徽章应保留",
+  );
+  assert.equal(
+    mustGet(document, "cg-course-state-1").textContent,
+    "待启动",
+    "未冲突的监控课程在手动停机后应复位为待启动",
+  );
+
+  const logAreaText = mustGet(document, "cg-log-area").textContent;
+  assert.ok(
+    logAreaText.includes("时间冲\u200B突教学班: 1个"),
+    "grab.status() 的冲突统计应经零宽字符脱敏后展示在日志区",
+  );
+
+  const forbiddenWarnings = [
+    "所选教学班的上课时间与其他教学班有冲突",
+    "上课时间与其他教学班有冲突",
+    "时间冲突",
+    "时间有冲突",
+  ];
+  for (const el of [document.body, ...document.querySelectorAll("*")]) {
+    const txt = el.textContent || "";
+    for (const w of forbiddenWarnings) {
+      assert.equal(
+        txt.includes(w),
+        false,
+        `节点 <${el.tagName}#${el.id}> 不得包含未脱敏宿主冲突词 "${w}"`,
+      );
+    }
+  }
+
+  const forbiddenBtnWords = ["确定", "确认", "提交", "OK", "取消", "关闭", "选课", "退选"];
+  const ui = mustGet(document, "courseGrabberUI");
+  for (const btn of ui.querySelectorAll("button, a")) {
+    const txt = (btn.textContent || "").trim();
+    for (const word of forbiddenBtnWords) {
+      assert.equal(
+        txt.includes(word),
+        false,
+        `面板按钮 "${txt}" 不得包含宿主弹窗扫描词 "${word}"`,
+      );
+    }
+  }
+});
+
+test("控制台启停即时同步按钮与派生指标，运行期控制台删课自动重绘对齐卡片", () => {
+  const { window, document } = createInteractiveHarness();
+
+  mustGet(document, "cg-course-code").value = "C1";
+  mustGet(document, "cg-add-course").click();
+  mustGet(document, "cg-course-code").value = "C2";
+  mustGet(document, "cg-add-course").click();
+
+  const startBtn = mustGet(document, "cg-start-btn");
+  const stopBtn = mustGet(document, "cg-stop-btn");
+  const activeMetric = mustGet(document, "cg-metric-active");
+
+  window.grab.start();
+  assert.equal(startBtn.disabled, true);
+  assert.equal(stopBtn.disabled, false);
+  assert.equal(activeMetric.textContent, "2");
+  assert.equal(mustGet(document, "cg-course-state-0").textContent, "监控中");
+
+  window.grab.removeCourse("C1");
+  assert.equal(document.getElementById("cg-course-state-1"), null, "删除首课后列表应即时重绘为 1 张卡片");
+  assert.match(mustGet(document, "cg-course-list").textContent, /C2/);
+  assert.equal(mustGet(document, "cg-course-state-0").textContent, "监控中");
+  assert.equal(activeMetric.textContent, "1");
+
+  window.grab.stop();
+  assert.equal(startBtn.disabled, false);
+  assert.equal(stopBtn.disabled, true);
+  assert.equal(activeMetric.textContent, "0", "停机后 UI 监控中指标应派生为 0");
+  assert.equal(mustGet(document, "cg-course-state-0").textContent, "待启动");
+  assert.deepEqual(window.grab.status().status.activeCourses, ["C2"]);
+});
+
+test("HTML 转义、表单原值无零宽污染、行内编辑每秒刷新不丢输入及外部静默篡改防写串", async () => {
+  const { window, document, advanceTime, getPromptCalls } = createInteractiveHarness();
+
+  mustGet(document, "cg-course-code").value = "A_<数据结构>";
+  mustGet(document, "cg-time-filter").value = "冲突测试";
+  mustGet(document, "cg-add-course").click();
+
+  mustGet(document, "cg-course-code").value = "B_23286514";
+  mustGet(document, "cg-add-course").click();
+
+  mustGet(document, "cg-course-code").value = "C_23306050";
+  mustGet(document, "cg-add-course").click();
+
+  const courseList = mustGet(document, "cg-course-list");
+  assert.match(courseList.innerHTML, /A_&lt;数据结构&gt;/);
+  assert.doesNotMatch(courseList.innerHTML, /<数据结构>/);
+
+  // 编辑含 "冲突" 过滤词的首课，仅改优先级保存后原过滤词不得混入零宽字符
+  window.editCourseUI(0);
+  assert.equal(getPromptCalls(), 0, "行内编辑不应调用 window.prompt");
+  mustGet(document, "cg-edit-priority-0").value = "5";
+  window.saveCourseEditUI(0);
+  assert.equal(window.grab.config.getCourses()[0].priority, 5);
+  assert.equal(window.grab.config.getCourses()[0].timeFilter[0], "冲突测试");
+
+  // 编辑第 2 门课期间经历 3 次 1s 状态刷新不丢失未保存输入
+  window.editCourseUI(1);
+  mustGet(document, "cg-edit-priority-1").value = "3";
+  mustGet(document, "cg-edit-time-1").value = "星期三,第3-4节";
+  await advanceTime(3000);
+  assert.equal(mustGet(document, "cg-edit-priority-1").value, "3");
+  assert.equal(mustGet(document, "cg-edit-time-1").value, "星期三,第3-4节");
+  window.saveCourseEditUI(1);
+  assert.equal(window.grab.config.getCourses()[1].priority, 3);
+  assert.deepEqual(window.grab.config.getCourses()[1].timeFilter, ["星期三", "第3-4节"]);
+
+  // 静默删除首课造成索引前移后，立即按旧索引保存不得覆盖 C
+  window.editCourseUI(1);
+  mustGet(document, "cg-edit-replace-1").value = "99999999";
+  window.grab.config.getCourses().splice(0, 1);
+  assert.equal(window.grab.config.getCourses().length, 2);
+  assert.equal(window.grab.config.getCourses()[0].code, "B_23286514");
+  window.saveCourseEditUI(1);
+  assert.equal(window.grab.config.getCourses()[1].code, "C_23306050");
+  assert.equal(window.grab.config.getCourses()[1].replaceCode, undefined);
+
+  // 恢复 3 门课，编辑 A 期间外部静默删除 B，立即调用 removeCourseUI(1) 不得错删 C
+  window.grab.config.setCourses([
+    { code: "A", priority: 1 },
+    { code: "B", priority: 2 },
+    { code: "C", priority: 3 },
+  ]);
+  window.editCourseUI(0);
+  window.grab.config.getCourses().splice(1, 1);
+  window.removeCourseUI(1);
+  assert.deepEqual(
+    Array.from(window.grab.config.getCourses().map((c) => c.code)),
+    ["A", "C"],
+    "外部静默篡改后按旧索引删除应被快照拦截，不得错删 C",
+  );
+
+  // setCourses 触发里程碑日志同步退出编辑态并重绘
+  window.editCourseUI(0);
+  assert.ok(document.getElementById("cg-edit-priority-0"));
+  window.grab.config.setCourses([{ code: "ONLY_A", priority: 1 }]);
+  assert.equal(document.getElementById("cg-edit-priority-0"), null);
+  assert.match(courseList.textContent, /ONLY_A/);
+});
+
+test("换课全链路、跨轮重叠退选失败、debug 干扰与缺确认按钮下的分段有界收尾锁", async () => {
+  // (5a) 完整换课链路 + 缺选课确认按钮不死锁 + grab.debug 不误清
+  {
+    const { window, document, advanceTime, mountTeachingClassRow, mountSelectedCourseRow } =
+      createInteractiveHarness();
+    const { dropBtn, modal, dropConfirmBtn } = mountSelectedCourseRow({ courseCode: "23306047" });
+    const { selectBtn } = mountTeachingClassRow({ courseCode: "23286514" });
+
+    mustGet(document, "cg-course-code").value = "23286514";
+    mustGet(document, "cg-replace-code").value = "23306047";
+    mustGet(document, "cg-add-course").click();
+
+    window.grab.start();
+    assert.equal(dropBtn.clicked, true, "t=0 应发起替换课退选点击");
+
+    await advanceTime(100);
+    window.grab.stop();
+    assert.equal(mustGet(document, "cg-add-course").disabled, true, "停机后在途退选期内应保持锁定");
+
+    await advanceTime(750); // t=850ms
+    assert.equal(dropConfirmBtn.clicked, true, "t=800ms 应点击退选确认按钮");
+    document.body.removeChild(modal);
+
+    await advanceTime(3000); // t=3850ms
+    assert.equal(selectBtn.clicked, true, "t=3800ms 退选完成后应点击目标课选课按钮");
+
+    window.grab.debug("23286514");
+    await advanceTime(2150); // t=6000ms
+    assert.equal(mustGet(document, "cg-add-course").disabled, true, "t=6000ms 选课确认期内仍应锁定且不被 debug 解除");
+    window.removeCourseUI(0);
+    assert.equal(window.grab.config.getCourses().length, 1, "锁定期间删除应被拦截");
+
+    await advanceTime(3100); // t=9100ms
+    assert.equal(mustGet(document, "cg-add-course").disabled, false, "即使无选课确认按钮也应在有界窗口后自动解锁");
+    window.removeCourseUI(0);
+    assert.equal(window.grab.config.getCourses().length, 0, "解锁后应允许正常删除课程");
+  }
+
+  // (5b) 跨轮重叠退选第二轮失败不提前清锁，定时等待期同样锁定
+  {
+    const { window, document, advanceTime, getNowMs, mountTeachingClassRow, mountSelectedCourseRow } =
+      createInteractiveHarness();
+    const { outer, modal, dropConfirmBtn } = mountSelectedCourseRow({ courseCode: "23306047" });
+    const { selectBtn } = mountTeachingClassRow({ courseCode: "23286514" });
+
+    mustGet(document, "cg-course-code").value = "23286514";
+    mustGet(document, "cg-replace-code").value = "23306047";
+    mustGet(document, "cg-add-course").click();
+
+    window.grab.start();
+    await advanceTime(850); // 第 1 轮退选点确认
+    assert.equal(dropConfirmBtn.clicked, true);
+    document.body.removeChild(outer);
+    document.body.removeChild(modal);
+
+    await advanceTime(200); // t=1050ms，第 2 轮轮询尝试退选立即失败
+    window.grab.stop();
+    assert.equal(mustGet(document, "cg-add-course").disabled, true, "第 2 轮退选失败不得提前清除第 1 轮在途保护锁");
+    window.removeCourseUI(0);
+    assert.equal(window.grab.config.getCourses().length, 1);
+
+    await advanceTime(2800); // t=3850ms，第 1 轮正常进入选课点击
+    assert.equal(selectBtn.clicked, true);
+    await advanceTime(5300); // t=9150ms，有界窗口到期解锁
+    assert.equal(mustGet(document, "cg-add-course").disabled, false);
+
+    // (5c) 定时等待期可观测锁定与撤回解锁
+    mustGet(document, "cg-schedule-time").value = formatLocalDateTime(getNowMs() + 10000);
+    mustGet(document, "cg-schedule-btn").click();
+    assert.equal(mustGet(document, "cg-add-course").disabled, true);
+    window.removeCourseUI(0);
+    assert.equal(window.grab.config.getCourses().length, 1);
+
+    mustGet(document, "cg-schedule-btn").click(); // 撤回定时
+    assert.equal(mustGet(document, "cg-add-course").disabled, false);
+  }
+});
+
+test("定时开抢倒计时归零自动开抢后，#cg-schedule-btn 事件正确复位可再次设定定时", async () => {
+  const { window, document, advanceTime, getNowMs } = createInteractiveHarness();
+
+  mustGet(document, "cg-course-code").value = "23286514";
+  mustGet(document, "cg-add-course").click();
+
+  const scheduleInput = mustGet(document, "cg-schedule-time");
+  const scheduleBtn = mustGet(document, "cg-schedule-btn");
+  const timerDisplay = mustGet(document, "cg-timer-display");
+
+  scheduleInput.value = formatLocalDateTime(getNowMs() + 5000);
+  scheduleBtn.click();
+  assert.equal(scheduleBtn.textContent, "⏰ 撤回");
+  assert.equal(timerDisplay.style.display, "block");
+
+  await advanceTime(5500);
+  assert.equal(timerDisplay.style.display, "none");
+  assert.equal(window.grab.status().status.isRunning, true);
+
+  window.grab.stop();
+  assert.equal(scheduleBtn.textContent, "⏰ 设定");
+
+  scheduleInput.value = formatLocalDateTime(getNowMs() + 8000);
+  scheduleBtn.click();
+  assert.equal(
+    timerDisplay.style.display,
+    "block",
+    "首次定时触发并停机后，再次点击设定按钮应重新进入倒计时而非误调取消",
+  );
+  assert.equal(scheduleBtn.textContent, "⏰ 撤回");
+});

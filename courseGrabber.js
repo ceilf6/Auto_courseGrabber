@@ -1,4 +1,4 @@
-// 仓库地址（持续维护、更新中）: https://github.com/ceilf6/Auto_courseGrabber
+// 仓库地址（已归档，欢迎 Fork 二次开发）: https://github.com/ceilf6/Auto_courseGrabber
 // https://github.com/ceilf6
 // https://blog.csdn.net/2301_78856868
 
@@ -151,6 +151,7 @@
   let scheduledTime = null; // 计划开抢时间
   let schedulerIntervalId = null; // 定时器ID
   let isScheduled = false; // 是否已设置定时
+  let uiLogHook = null; // UI 日志与状态桥接回调（仅面板初始化后注入）
 
   // ========== 工具函数 ==========
 
@@ -368,6 +369,14 @@
       case "info":
         console.log(`%c${prefix} ℹ️ ${message}`, "color: #0099ff;");
         break;
+    }
+
+    if (typeof uiLogHook === "function") {
+      try {
+        uiLogHook(type, message, courseCode);
+      } catch (e) {
+        // 忽略 UI 日志渲染异常，确保绝不干扰抢课主循环
+      }
     }
   }
 
@@ -1709,11 +1718,6 @@
             "warning",
             courseCode,
           );
-          addUILog &&
-            addUILog(
-              "warning",
-              `[${courseCode}] 🔄 发现空位！开始退选 ${courseConfig.replaceCode}`,
-            );
 
           // 异步执行退选，然后选课
           dropCourse(courseConfig.replaceCode).then((dropSuccess) => {
@@ -1723,8 +1727,6 @@
                 "success",
                 courseCode,
               );
-              addUILog &&
-                addUILog("success", `[${courseCode}] ✅ 退选成功，开始抢课...`);
 
               // 等待页面更新后立即选课
               setTimeout(() => {
@@ -1732,8 +1734,6 @@
               }, 1500);
             } else {
               log(`❌ 退选失败，放弃本次选课`, "error", courseCode);
-              addUILog &&
-                addUILog("error", `[${courseCode}] ❌ 退选失败，等待下次机会`);
               state.selecting = false;
             }
           });
@@ -2326,6 +2326,113 @@
   }
 
   // ========== UI界面 ==========
+  let uiMutationCooldownUntil = 0;
+  let uiLogEpoch = 0;
+  let uiLogEntries = [];
+  let lastRenderedCoursesSig = "";
+  let editingCourseIndex = null;
+  let editingTargetRef = null;
+  let editingBaseSig = "";
+  let editingListBaseSig = "";
+
+  function escapeHtml(value) {
+    return String(value == null ? "" : value)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function sanitizeUITextForHostDOM(text) {
+    return String(text == null ? "" : text).replace(/冲突/g, "冲\u200B突");
+  }
+
+  function safeUIHtml(value) {
+    return escapeHtml(sanitizeUITextForHostDOM(value));
+  }
+
+  function serializeCourse(course) {
+    if (!course || typeof course !== "object") {
+      return JSON.stringify(String(course));
+    }
+    return JSON.stringify({
+      code: String(course.code == null ? "" : course.code),
+      priority: Number(course.priority ?? 999),
+      replaceCode: String(course.replaceCode == null ? "" : course.replaceCode),
+      timeFilter: Array.isArray(course.timeFilter) ? course.timeFilter : [],
+      teacherFilter: Array.isArray(course.teacherFilter) ? course.teacherFilter : [],
+    });
+  }
+
+  function serializeCourseList(courses) {
+    if (!Array.isArray(courses)) return "[]";
+    return `[${safeMap(courses, serializeCourse).join(",")}]`;
+  }
+
+  function isCourseMutationLocked() {
+    return Boolean(
+      isRunning || isScheduled || Date.now() < uiMutationCooldownUntil,
+    );
+  }
+
+  function resetInlineEditor() {
+    editingCourseIndex = null;
+    editingTargetRef = null;
+    editingBaseSig = "";
+    editingListBaseSig = "";
+  }
+
+  function guardCourseMutation(actionText) {
+    if (isRunning || isScheduled) {
+      addUILog(
+        "warning",
+        `请先停止抢课或撤回定时后再${actionText}`,
+        true,
+      );
+      return false;
+    }
+    if (Date.now() < uiMutationCooldownUntil) {
+      addUILog(
+        "warning",
+        `仍有在途选退课操作正在收尾，请稍候再${actionText}`,
+        true,
+      );
+      return false;
+    }
+    return true;
+  }
+
+  function getCourseBadgeInfo(course) {
+    const code = course && course.code;
+    const state = code ? courseStates.get(code) : null;
+    if ((code && selectedCourses.has(code)) || (state && state.success)) {
+      return { text: "已选上", className: "cg-badge cg-badge-success" };
+    }
+    if (
+      state &&
+      !activeCourses.has(code) &&
+      state.failed >= MAX_FAILED_ATTEMPTS
+    ) {
+      return { text: "失败停用", className: "cg-badge cg-badge-danger" };
+    }
+    if (
+      state &&
+      !activeCourses.has(code) &&
+      state.conflicted &&
+      state.conflicted.size > 0
+    ) {
+      return { text: "排课受阻", className: "cg-badge cg-badge-danger" };
+    }
+    if (isRunning && state && state.selecting) {
+      return { text: "抢课中", className: "cg-badge cg-badge-warning" };
+    }
+    if (isRunning && code && activeCourses.has(code)) {
+      return { text: "监控中", className: "cg-badge cg-badge-running" };
+    }
+    return { text: "待启动", className: "cg-badge" };
+  }
+
   // 创建UI控制面板
   function createUI() {
     // 检查是否已存在UI
@@ -2339,70 +2446,108 @@
             #courseGrabberUI {
                 --cg-ink: #071a2d;
                 --cg-surface: #0c243a;
-                --cg-surface-raised: #112e47;
-                --cg-surface-quiet: #0a2034;
-                --cg-border: #2a4b66;
-                --cg-text: #f5f2e9;
-                --cg-muted: #a8b8c6;
+                --cg-surface-raised: #102b44;
+                --cg-surface-quiet: #081c2e;
+                --cg-border: #274863;
+                --cg-border-bright: #3c6788;
+                --cg-text: #f4f3ec;
+                --cg-muted: #9eb3c4;
                 --cg-success: #42d6a4;
                 --cg-warning: #f3b64d;
                 --cg-danger: #e75d64;
                 --cg-focus: #8ad9ff;
+                color-scheme: dark;
                 position: fixed;
-                top: 20px;
-                right: 20px;
-                width: min(440px, calc(100vw - 32px));
-                max-height: min(90vh, 760px);
-                background: var(--cg-ink);
-                border: 1px solid var(--cg-border);
-                border-radius: 18px;
-                box-shadow: 0 24px 70px rgba(4, 15, 27, 0.42), 0 2px 0 rgba(255, 255, 255, 0.05) inset;
+                top: 16px;
+                right: 16px;
+                width: min(428px, calc(100vw - 28px));
+                max-height: min(92vh, 748px);
+                background: linear-gradient(180deg, #092138 0%, var(--cg-ink) 100%);
+                border: 1px solid var(--cg-border-bright);
+                border-radius: 16px;
+                box-shadow: 0 26px 72px rgba(3, 12, 22, 0.56), 0 1px 0 rgba(255, 255, 255, 0.08) inset;
                 z-index: 999999;
                 font-family: "Avenir Next", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+                font-size: 13px;
+                line-height: 1.45;
                 color: var(--cg-text);
                 overflow: hidden;
                 display: flex;
                 flex-direction: column;
             }
-            #courseGrabberUI * {
+            #courseGrabberUI *,
+            #courseGrabberUI *::before,
+            #courseGrabberUI *::after {
                 box-sizing: border-box;
             }
+            #courseGrabberUI input,
+            #courseGrabberUI button,
+            #courseGrabberUI summary {
+                font-family: inherit;
+                line-height: 1.35;
+                margin: 0;
+            }
             .cg-header {
-                padding: 15px 16px;
-                background: #081e32;
+                padding: 11px 14px;
+                background: linear-gradient(90deg, #071b2e 0%, #0b263e 100%);
                 border-bottom: 1px solid var(--cg-border);
                 cursor: move;
                 display: flex;
                 justify-content: space-between;
                 align-items: center;
+                gap: 10px;
                 user-select: none;
+                flex-shrink: 0;
             }
             .cg-title {
-                font-size: 16px;
+                font-size: 15px;
                 font-weight: 700;
-                letter-spacing: 0.04em;
+                letter-spacing: 0.03em;
                 display: flex;
                 align-items: center;
                 gap: 8px;
+                min-width: 0;
+            }
+            .cg-title-sub {
+                font-size: 10px;
+                font-weight: 600;
+                letter-spacing: 0.08em;
+                text-transform: uppercase;
+                color: #88c7ea;
+                background: rgba(138, 217, 255, 0.11);
+                border: 1px solid rgba(138, 217, 255, 0.28);
+                padding: 2px 6px;
+                border-radius: 999px;
+            }
+            .cg-minimized-pill {
+                display: none;
+                align-items: center;
+                gap: 7px;
+                font-size: 12px;
+                font-weight: 700;
+                color: var(--cg-text);
+                white-space: nowrap;
+                font-variant-numeric: tabular-nums;
             }
             .cg-controls {
                 display: flex;
                 gap: 6px;
+                flex-shrink: 0;
             }
             .cg-close,
             .cg-minimize {
-                background: #173750;
-                border: 1px solid #31536c;
+                background: #14324a;
+                border: 1px solid #2e536e;
                 color: var(--cg-text);
-                width: 30px;
-                height: 30px;
-                border-radius: 8px;
+                width: 28px;
+                height: 28px;
+                border-radius: 7px;
                 cursor: pointer;
-                font-size: 17px;
+                font-size: 15px;
                 display: inline-flex;
                 align-items: center;
                 justify-content: center;
-                transition: background-color 160ms ease, border-color 160ms ease, transform 160ms ease;
+                transition: background-color 150ms ease, border-color 150ms ease, transform 150ms ease;
             }
             .cg-close:hover {
                 background: #5a2632;
@@ -2410,325 +2555,548 @@
                 transform: rotate(90deg);
             }
             .cg-minimize:hover {
-                background: #24506e;
+                background: #214c6b;
                 border-color: var(--cg-focus);
             }
             .cg-body {
-                padding: 14px;
+                padding: 11px 12px;
                 overflow-y: auto;
                 flex: 1;
-                scrollbar-color: #496780 transparent;
+                scrollbar-color: #45657f transparent;
+                scrollbar-width: thin;
             }
             .cg-section {
                 background: var(--cg-surface-raised);
-                border: 1px solid #244660;
-                border-radius: 12px;
-                padding: 13px;
-                margin-bottom: 12px;
-                box-shadow: 0 1px 0 rgba(255, 255, 255, 0.035) inset;
+                border: 1px solid #22435d;
+                border-radius: 11px;
+                padding: 10px 11px;
+                margin-bottom: 9px;
+                box-shadow: 0 1px 0 rgba(255, 255, 255, 0.04) inset;
             }
             .cg-section:last-child {
                 margin-bottom: 0;
+            }
+            .cg-section-head {
+                display: flex;
+                align-items: center;
+                justify-content: space-between;
+                gap: 8px;
+                margin-bottom: 8px;
             }
             .cg-section-title {
                 color: var(--cg-text);
                 font-size: 12px;
                 font-weight: 700;
-                letter-spacing: 0.07em;
-                margin-bottom: 10px;
+                letter-spacing: 0.05em;
+                margin-bottom: 8px;
                 display: flex;
                 align-items: center;
                 gap: 6px;
             }
-            .cg-input {
+            .cg-section-head .cg-section-title {
+                margin-bottom: 0;
+            }
+            .cg-status-row {
+                display: flex;
+                align-items: center;
+                justify-content: space-between;
+                gap: 8px;
+                padding: 7px 10px;
+                background: #0a2438;
+                border: 1px solid #234b65;
+                border-radius: 8px;
+                margin-bottom: 7px;
+            }
+            .cg-status {
+                font-size: 12px;
+                display: flex;
+                align-items: center;
+                gap: 7px;
+                font-weight: 600;
+            }
+            .cg-metrics-grid {
+                display: grid;
+                grid-template-columns: repeat(3, minmax(0, 1fr));
+                gap: 6px;
+            }
+            .cg-metric-card {
+                background: #091f32;
+                border: 1px solid #1e3f57;
+                border-radius: 8px;
+                padding: 6px 8px;
+                display: flex;
+                flex-direction: column;
+                gap: 2px;
+            }
+            .cg-metric-label {
+                font-size: 10px;
+                color: var(--cg-muted);
+                letter-spacing: 0.04em;
+            }
+            .cg-metric-value {
+                font-size: 15px;
+                font-weight: 700;
+                color: var(--cg-text);
+                font-variant-numeric: tabular-nums;
+                font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+            }
+            .cg-metric-value-accent {
+                color: var(--cg-success);
+            }
+            .cg-form-grid {
+                display: grid;
+                grid-template-columns: minmax(0, 1fr) 86px;
+                gap: 8px;
+                margin-bottom: 7px;
+            }
+            .cg-field {
+                display: flex;
+                flex-direction: column;
+                gap: 4px;
+                min-width: 0;
+            }
+            .cg-field-label {
+                font-size: 11px;
+                color: var(--cg-muted);
+                font-weight: 600;
+            }
+            #courseGrabberUI .cg-input {
                 width: 100%;
-                padding: 10px 11px;
-                border: 1px solid #365873;
+                padding: 8px 10px;
+                border: 1px solid #335570;
                 background: var(--cg-surface-quiet);
                 border-radius: 8px;
                 color: var(--cg-text);
-                font-size: 13px;
-                margin-bottom: 8px;
-                transition: border-color 160ms ease, background-color 160ms ease, box-shadow 160ms ease;
+                font-size: 12.5px;
+                transition: border-color 150ms ease, background-color 150ms ease, box-shadow 150ms ease;
             }
-            .cg-input:hover {
-                border-color: #58809d;
+            #courseGrabberUI .cg-input:hover {
+                border-color: #567f9e;
             }
-            .cg-input:focus {
+            #courseGrabberUI .cg-input:focus {
                 outline: none;
                 border-color: var(--cg-focus);
-                background: #0d2940;
+                background: #0c273e;
                 box-shadow: 0 0 0 3px rgba(138, 217, 255, 0.16);
             }
-            .cg-input::placeholder {
-                color: #8398aa;
+            #courseGrabberUI .cg-input::placeholder {
+                color: #7991a4;
             }
-            .cg-btn {
-                min-height: 36px;
-                padding: 9px 13px;
+            .cg-advanced-details {
+                background: #0b2236;
+                border: 1px solid #21425b;
+                border-radius: 8px;
+                margin-top: 6px;
+                overflow: hidden;
+            }
+            .cg-advanced-summary {
+                padding: 7px 10px;
+                font-size: 11.5px;
+                font-weight: 600;
+                color: #c8d8e4;
+                cursor: pointer;
+                display: flex;
+                align-items: center;
+                justify-content: space-between;
+                list-style: none;
+                user-select: none;
+            }
+            .cg-advanced-summary::-webkit-details-marker {
+                display: none;
+            }
+            .cg-advanced-summary:hover {
+                background: rgba(138, 217, 255, 0.06);
+            }
+            .cg-advanced-body {
+                padding: 8px 10px 10px;
+                border-top: 1px solid #1d3c54;
+                display: flex;
+                flex-direction: column;
+                gap: 7px;
+            }
+            #courseGrabberUI .cg-btn {
+                min-height: 34px;
+                padding: 7px 12px;
                 border: 1px solid transparent;
                 border-radius: 8px;
                 cursor: pointer;
-                font-size: 13px;
+                font-size: 12.5px;
                 font-weight: 700;
                 letter-spacing: 0.01em;
-                transition: background-color 160ms ease, border-color 160ms ease, color 160ms ease, transform 160ms ease, box-shadow 160ms ease;
+                transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease, transform 150ms ease, box-shadow 150ms ease;
                 display: inline-flex;
                 align-items: center;
                 gap: 6px;
                 justify-content: center;
+                white-space: nowrap;
             }
-            .cg-btn:hover:not(:disabled) {
+            #courseGrabberUI .cg-btn:hover:not(:disabled) {
                 transform: translateY(-1px);
             }
-            .cg-btn:disabled {
+            #courseGrabberUI .cg-btn:disabled {
                 cursor: not-allowed;
-                opacity: 0.48;
+                opacity: 0.44;
+                transform: none;
             }
-            .cg-btn-primary {
+            #courseGrabberUI .cg-btn-primary {
                 background: var(--cg-success);
-                border-color: #68e4ba;
-                color: #06261f;
-                box-shadow: 0 7px 18px rgba(66, 214, 164, 0.16);
+                border-color: #6ce6bd;
+                color: #05251d;
+                box-shadow: 0 6px 16px rgba(66, 214, 164, 0.2);
             }
-            .cg-btn-primary:hover:not(:disabled) {
-                background: #66e1b7;
-                box-shadow: 0 9px 20px rgba(66, 214, 164, 0.25);
+            #courseGrabberUI .cg-btn-primary:hover:not(:disabled) {
+                background: #63e2b7;
+                box-shadow: 0 8px 20px rgba(66, 214, 164, 0.3);
             }
-            .cg-btn-danger {
-                background: #9e3d49;
-                border-color: #d55a63;
-                color: #fff7f5;
+            #courseGrabberUI .cg-btn-danger {
+                background: #9a3845;
+                border-color: #d45862;
+                color: #fff6f5;
             }
-            .cg-btn-danger:hover:not(:disabled) {
+            #courseGrabberUI .cg-btn-danger:hover:not(:disabled) {
                 background: var(--cg-danger);
             }
-            .cg-btn-secondary {
+            #courseGrabberUI .cg-btn-secondary {
                 background: #173a55;
-                border-color: #315873;
-                color: #dfeaf0;
+                border-color: #325a77;
+                color: #e4eff5;
             }
-            .cg-btn-secondary:hover:not(:disabled) {
-                background: #24516f;
-                border-color: #56809d;
+            #courseGrabberUI .cg-btn-secondary:hover:not(:disabled) {
+                background: #224f70;
+                border-color: #5b87a7;
             }
-            .cg-btn-small {
-                min-height: 32px;
-                padding: 6px 10px;
+            #courseGrabberUI .cg-btn-ghost {
+                background: transparent;
+                border-color: #2a4c66;
+                color: var(--cg-muted);
+                min-height: 24px;
+                padding: 2px 8px;
+                font-size: 11px;
+                font-weight: 600;
+            }
+            #courseGrabberUI .cg-btn-ghost:hover:not(:disabled) {
+                background: #15344c;
+                color: var(--cg-text);
+                border-color: #4b7594;
+            }
+            #courseGrabberUI .cg-btn-small {
+                min-height: 30px;
+                padding: 5px 10px;
                 font-size: 12px;
+            }
+            #courseGrabberUI .cg-icon-btn {
+                width: 30px;
+                height: 30px;
+                min-height: 30px;
+                padding: 0;
+            }
+            .cg-icon-svg {
+                width: 14px;
+                height: 14px;
+                stroke: currentColor;
+                fill: none;
+                stroke-width: 2;
+                stroke-linecap: round;
+                stroke-linejoin: round;
+                flex-shrink: 0;
             }
             .cg-btn-group {
                 display: flex;
-                gap: 8px;
-                margin-top: 10px;
+                gap: 7px;
             }
             .cg-course-list {
-                max-height: 220px;
+                max-height: 196px;
                 overflow-y: auto;
-                margin-top: 10px;
-                scrollbar-color: #496780 transparent;
+                scrollbar-color: #45657f transparent;
+                scrollbar-width: thin;
+            }
+            .cg-course-list-editing {
+                max-height: none;
+                overflow-y: visible;
+            }
+            .cg-empty-state {
+                text-align: center;
+                color: var(--cg-muted);
+                background: #091f32;
+                border: 1px dashed #274a64;
+                border-radius: 8px;
+                padding: 14px 10px;
+                font-size: 12px;
             }
             .cg-course-item {
-                background: #0d2941;
-                border: 1px solid #284c68;
-                padding: 11px;
+                background: #0b243a;
+                border: 1px solid #264964;
+                padding: 9px 10px;
                 border-radius: 9px;
-                margin-bottom: 8px;
-                display: flex;
-                justify-content: space-between;
-                align-items: center;
-                gap: 10px;
-                transition: background-color 160ms ease, border-color 160ms ease;
+                margin-bottom: 7px;
+                transition: background-color 150ms ease, border-color 150ms ease;
             }
             .cg-course-item:last-child {
                 margin-bottom: 0;
             }
             .cg-course-item:hover {
-                background: #11334f;
-                border-color: #4e7795;
+                background: #0f2e48;
+                border-color: #477191;
+            }
+            .cg-course-main {
+                display: flex;
+                justify-content: space-between;
+                align-items: flex-start;
+                gap: 9px;
             }
             .cg-course-info {
                 flex: 1;
                 min-width: 0;
-                font-size: 13px;
+                font-size: 12.5px;
             }
             .cg-course-code {
                 color: var(--cg-text);
                 font-weight: 700;
-                margin-bottom: 5px;
+                display: flex;
+                flex-wrap: wrap;
+                align-items: center;
+                gap: 5px;
+                margin-bottom: 4px;
                 overflow-wrap: anywhere;
             }
             .cg-course-meta {
                 color: var(--cg-muted);
                 font-size: 11px;
             }
-            .cg-status {
-                padding: 10px 11px;
-                background: #0c2b40;
-                border: 1px solid #28536a;
-                border-radius: 8px;
-                font-size: 13px;
+            .cg-inline-editor {
+                margin-top: 9px;
+                padding-top: 9px;
+                border-top: 1px solid #234660;
                 display: flex;
-                align-items: center;
-                gap: 8px;
+                flex-direction: column;
+                gap: 6px;
+            }
+            .cg-inline-editor-grid {
+                display: grid;
+                grid-template-columns: 88px minmax(0, 1fr);
+                gap: 6px;
             }
             .cg-status-dot {
                 width: 8px;
                 height: 8px;
                 border-radius: 50%;
                 background: var(--cg-success);
-                box-shadow: 0 0 0 4px rgba(66, 214, 164, 0.13);
+                box-shadow: 0 0 0 4px rgba(66, 214, 164, 0.15);
                 animation: cg-pulse 2s infinite;
+                display: inline-block;
+                flex-shrink: 0;
+            }
+            .cg-status-dot-idle {
+                background: #6f889c;
+                box-shadow: none;
+                animation: none;
+            }
+            .cg-status-dot-scheduled {
+                background: var(--cg-warning);
+                box-shadow: 0 0 0 4px rgba(243, 182, 77, 0.16);
             }
             @keyframes cg-pulse {
                 0%, 100% { opacity: 1; }
-                50% { opacity: 0.5; }
+                50% { opacity: 0.45; }
             }
             .cg-log-area {
-                background: #061827;
-                border: 1px solid #203f57;
+                background: #061624;
+                border: 1px solid #1d3c53;
                 border-radius: 8px;
-                padding: 11px;
-                max-height: 168px;
+                padding: 8px 10px;
+                max-height: 124px;
+                min-height: 54px;
                 overflow-y: auto;
                 color: #d5e1e8;
                 font-size: 11px;
                 font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
-                line-height: 1.65;
-                scrollbar-color: #496780 transparent;
+                font-variant-numeric: tabular-nums;
+                line-height: 1.55;
+                scrollbar-color: #45657f transparent;
+                scrollbar-width: thin;
             }
             .cg-log-item {
-                margin-bottom: 4px;
+                margin-bottom: 3px;
+                overflow-wrap: anywhere;
+            }
+            .cg-log-item:last-child {
+                margin-bottom: 0;
             }
             .cg-log-success { color: var(--cg-success); }
             .cg-log-error { color: #ff8c91; }
             .cg-log-warning { color: var(--cg-warning); }
             .cg-log-info { color: #86d5ff; }
             .cg-badge {
-                display: inline-block;
-                padding: 3px 7px;
-                background: #1d4059;
-                border: 1px solid #3b647e;
+                display: inline-flex;
+                align-items: center;
+                gap: 4px;
+                padding: 2px 7px;
+                background: #183850;
+                border: 1px solid #355c78;
                 border-radius: 999px;
-                color: #d7e6ee;
-                font-size: 11px;
-                margin-left: 6px;
+                color: #d6e6ef;
+                font-size: 10.5px;
+                font-weight: 600;
+                font-variant-numeric: tabular-nums;
             }
-            .cg-badge-success {
-                background: rgba(66, 214, 164, 0.16);
-                border-color: rgba(66, 214, 164, 0.45);
-                color: #9bf0cf;
-            }
+            .cg-badge-success,
             .cg-badge-running {
                 background: rgba(66, 214, 164, 0.16);
-                border: 1px solid rgba(66, 214, 164, 0.45);
+                border: 1px solid rgba(66, 214, 164, 0.46);
                 border-radius: 999px;
-                color: #9bf0cf;
-                padding: 3px 8px;
+                color: #9ef2d2;
+                padding: 2px 8px;
+                display: inline-flex;
+                align-items: center;
+                gap: 5px;
+                font-size: 11px;
+                font-weight: 700;
+            }
+            .cg-badge-warning {
+                background: rgba(243, 182, 77, 0.16);
+                border: 1px solid rgba(243, 182, 77, 0.46);
+                border-radius: 999px;
+                color: #ffe0a3;
+                padding: 2px 8px;
+                display: inline-flex;
+                align-items: center;
+                gap: 5px;
+                font-size: 11px;
+                font-weight: 700;
+            }
+            .cg-badge-danger {
+                background: rgba(231, 93, 100, 0.18);
+                border: 1px solid rgba(231, 93, 100, 0.5);
+                border-radius: 999px;
+                color: #ffb4b8;
+                padding: 2px 8px;
+                display: inline-flex;
+                align-items: center;
+                gap: 5px;
+                font-size: 11px;
+                font-weight: 700;
+            }
+            .cg-footer {
+                padding: 10px 12px 11px;
+                background: #071b2d;
+                border-top: 1px solid var(--cg-border);
+                display: flex;
+                flex-direction: column;
+                gap: 6px;
+                flex-shrink: 0;
             }
             .cg-minimized {
                 height: auto !important;
-                width: 112px !important;
+                width: auto !important;
+                max-width: min(320px, calc(100vw - 24px)) !important;
+                border-radius: 999px !important;
+            }
+            .cg-minimized .cg-header {
+                border-bottom: none;
+                padding: 8px 10px 8px 13px;
             }
             .cg-minimized .cg-body,
+            .cg-minimized .cg-footer,
             .cg-minimized .cg-title {
                 display: none !important;
             }
+            .cg-minimized .cg-minimized-pill {
+                display: inline-flex !important;
+            }
             .cg-filter-input {
                 font-size: 12px;
-                margin-bottom: 4px;
             }
             .cg-help-text {
                 color: var(--cg-muted);
-                font-size: 11px;
-                line-height: 1.5;
-                margin-top: 4px;
+                font-size: 10.5px;
+                line-height: 1.4;
             }
             .cg-timer-display {
-                background: #3d2e16;
+                background: #382912;
                 border: 1px solid #9e7132;
                 color: #ffe0a4;
-                padding: 14px;
+                padding: 9px 12px;
                 border-radius: 8px;
                 text-align: center;
-                font-size: 24px;
+                font-size: 20px;
                 font-weight: 700;
-                letter-spacing: 0.08em;
-                margin-top: 10px;
+                letter-spacing: 0.06em;
+                margin-top: 8px;
                 font-family: "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+                font-variant-numeric: tabular-nums;
             }
             .cg-timer-active {
-                background: #4a3516;
+                background: #463214;
                 animation: cg-timer-pulse 2s infinite;
             }
             @keyframes cg-timer-pulse {
-                0%, 100% { box-shadow: 0 0 0 0 rgba(243, 182, 77, 0.14); }
+                0%, 100% { box-shadow: 0 0 0 0 rgba(243, 182, 77, 0.2); }
                 50% { box-shadow: 0 0 0 8px rgba(243, 182, 77, 0); }
             }
             .cg-time-input-group {
                 display: flex;
-                gap: 8px;
+                gap: 7px;
                 align-items: center;
             }
             .cg-time-input-group input {
                 flex: 1;
+                min-width: 0;
             }
             .cg-course-filters {
-                background: #0a2135;
+                background: #081c2e;
                 border-left: 2px solid #3f6e8d;
-                padding: 8px;
+                padding: 6px 8px;
                 border-radius: 0 6px 6px 0;
-                margin-top: 7px;
+                margin-top: 5px;
                 font-size: 11px;
             }
             .cg-course-filter-item {
-                color: #c3d1da;
-                margin-bottom: 4px;
+                color: #c7d6e0;
+                margin-bottom: 3px;
                 display: flex;
-                align-items: center;
-                gap: 4px;
+                align-items: baseline;
+                gap: 5px;
                 overflow-wrap: anywhere;
             }
             .cg-course-filter-item:last-child {
                 margin-bottom: 0;
             }
             .cg-filter-label {
-                color: #93acc0;
-                min-width: 40px;
+                color: #8fa9bd;
+                min-width: 42px;
+                flex-shrink: 0;
             }
             .cg-course-actions {
                 display: flex;
-                gap: 4px;
-                flex-direction: column;
+                gap: 5px;
+                flex-shrink: 0;
             }
             #courseGrabberUI button:focus-visible,
-            #courseGrabberUI input:focus-visible {
+            #courseGrabberUI input:focus-visible,
+            #courseGrabberUI summary:focus-visible {
                 outline: 2px solid var(--cg-focus);
                 outline-offset: 2px;
             }
             @media (max-width: 520px) {
                 #courseGrabberUI {
-                    top: 12px;
-                    right: 12px;
-                    width: calc(100vw - 24px);
-                    max-height: calc(100vh - 24px);
+                    top: 10px;
+                    right: 10px;
+                    width: calc(100vw - 20px);
+                    max-height: calc(100vh - 20px);
                     border-radius: 14px;
                 }
                 .cg-header {
-                    padding: 12px;
+                    padding: 10px 12px;
                 }
                 .cg-body {
-                    padding: 10px;
+                    padding: 9px 10px;
                 }
                 .cg-section {
-                    padding: 11px;
-                    margin-bottom: 10px;
+                    padding: 9px 10px;
+                    margin-bottom: 8px;
                 }
-                .cg-course-item {
-                    align-items: flex-start;
-                }
-                .cg-course-actions {
-                    flex-direction: row;
+                .cg-form-grid {
+                    grid-template-columns: minmax(0, 1fr) 76px;
                 }
             }
             @media (prefers-reduced-motion: reduce) {
@@ -2751,21 +3119,41 @@
             <div class="cg-header">
                 <div class="cg-title">
                     <span>🎓</span>
-                    <span>自动抢课</span>
+                    <span>自动抢课控制台</span>
+                    <span class="cg-title-sub">v2.4</span>
+                </div>
+                <div class="cg-minimized-pill" id="cg-minimized-pill">
+                    <span class="cg-status-dot cg-status-dot-idle" id="cg-minimized-dot"></span>
+                    <span id="cg-minimized-text">自动抢课 · 待命</span>
                 </div>
                 <div class="cg-controls">
-                    <button class="cg-minimize" id="cg-minimize-btn" title="最小化">−</button>
-                    <button class="cg-close" id="cg-close-btn" title="关闭">×</button>
+                    <button class="cg-minimize" id="cg-minimize-btn" title="最小化面板" aria-label="最小化面板">−</button>
+                    <button class="cg-close" id="cg-close-btn" title="隐藏面板" aria-label="隐藏面板">×</button>
                 </div>
             </div>
             <div class="cg-body">
-                <!-- 状态显示 -->
+                <!-- 状态仪表盘 -->
                 <div class="cg-section">
-                    <div class="cg-section-title">📊 运行状态</div>
                     <div id="cg-status-display">
-                        <div class="cg-status">
-                            <span>状态:</span>
-                            <span id="cg-status-text">未运行</span>
+                        <div class="cg-status-row">
+                            <div class="cg-status">
+                                <span>当前状态</span>
+                                <span id="cg-status-text">未运行</span>
+                            </div>
+                        </div>
+                        <div class="cg-metrics-grid">
+                            <div class="cg-metric-card">
+                                <span class="cg-metric-label">轮询次数</span>
+                                <span class="cg-metric-value" id="cg-metric-attempts">0</span>
+                            </div>
+                            <div class="cg-metric-card">
+                                <span class="cg-metric-label">监控中</span>
+                                <span class="cg-metric-value" id="cg-metric-active">0</span>
+                            </div>
+                            <div class="cg-metric-card">
+                                <span class="cg-metric-label">已选成功</span>
+                                <span class="cg-metric-value cg-metric-value-accent" id="cg-metric-selected">0</span>
+                            </div>
                         </div>
                     </div>
                 </div>
@@ -2773,25 +3161,47 @@
                 <!-- 课程管理 -->
                 <div class="cg-section">
                     <div class="cg-section-title">📚 添加目标课程</div>
-                    <input type="text" class="cg-input" id="cg-course-code" placeholder="课程号或课程名称 (例: 23286514 或 机器学习)">
-                    <input type="number" class="cg-input" id="cg-course-priority" placeholder="优先级 (数字越小优先级越高)" value="1" min="1">
-                    
-                    <div class="cg-section-title" style="font-size: 13px; margin-top: 12px; margin-bottom: 8px;"> 目标课程的过滤器 (可选)</div>
-                    <input type="text" class="cg-input cg-filter-input" id="cg-time-filter" placeholder="时间过滤 (例: 星期一,第1-2节)">
-                    <div class="cg-help-text">多个关键词用逗号分隔，满足任意一个即可</div>
-                    <input type="text" class="cg-input cg-filter-input" id="cg-teacher-filter" placeholder="教师过滤 (例: 张三,讲师)">
-                    <div class="cg-help-text">支持教师姓名或职称，满足任意一个即可</div>
+                    <div class="cg-form-grid">
+                        <div class="cg-field">
+                            <span class="cg-field-label">课程号或课程名</span>
+                            <input type="text" class="cg-input" id="cg-course-code" placeholder="例: 23286514 或 机器学习">
+                        </div>
+                        <div class="cg-field">
+                            <span class="cg-field-label">优先级(1最高)</span>
+                            <input type="number" class="cg-input" id="cg-course-priority" value="1" min="1">
+                        </div>
+                    </div>
 
-                    <div class="cg-section-title" style="font-size: 13px; margin-top: 12px; margin-bottom: 8px;"> 替换课程 (可选)</div>
-                    <input type="text" class="cg-input cg-filter-input" id="cg-replace-code" placeholder="要替换的课程号 (例: 23306047)">
-                    <div class="cg-help-text">选中新课程前，先退选此课程（用于换课）</div>
-                    
-                    <button class="cg-btn cg-btn-secondary cg-btn-small" id="cg-add-course" style="width: 100%; margin-top: 12px;">➕ 添加课程</button>
+                    <details class="cg-advanced-details" id="cg-advanced-filters">
+                        <summary class="cg-advanced-summary">
+                            <span>⚙️ 筛选与换课条件（可选）</span>
+                            <span class="cg-badge" id="cg-filter-draft-badge">未配置</span>
+                        </summary>
+                        <div class="cg-advanced-body">
+                            <div class="cg-field">
+                                <span class="cg-field-label">上课时间过滤（逗号分隔，满足任一）</span>
+                                <input type="text" class="cg-input cg-filter-input" id="cg-time-filter" placeholder="例: 星期一,第1-2节">
+                            </div>
+                            <div class="cg-field">
+                                <span class="cg-field-label">教师或职称过滤（逗号分隔，满足任一）</span>
+                                <input type="text" class="cg-input cg-filter-input" id="cg-teacher-filter" placeholder="例: 张三,讲师">
+                            </div>
+                            <div class="cg-field">
+                                <span class="cg-field-label">换课前置替换课号（有空位时先退此课）</span>
+                                <input type="text" class="cg-input cg-filter-input" id="cg-replace-code" placeholder="例: 23306047">
+                            </div>
+                        </div>
+                    </details>
+
+                    <button class="cg-btn cg-btn-secondary cg-btn-small" id="cg-add-course" style="width: 100%; margin-top: 8px;">+ 添加课程</button>
                 </div>
 
                 <!-- 目标课程列表 -->
                 <div class="cg-section">
-                    <div class="cg-section-title">📋 目标课程列表</div>
+                    <div class="cg-section-head">
+                        <div class="cg-section-title">📋 目标课程队列</div>
+                        <span class="cg-badge" id="cg-course-count-badge">0 门</span>
+                    </div>
                     <div class="cg-course-list" id="cg-course-list"></div>
                 </div>
 
@@ -2799,29 +3209,30 @@
                 <div class="cg-section">
                     <div class="cg-section-title">⏰ 定时开抢</div>
                     <div class="cg-time-input-group">
-                        <input type="datetime-local" class="cg-input" id="cg-schedule-time" placeholder="选择开抢时间">
-                        <button class="cg-btn cg-btn-secondary cg-btn-small" id="cg-schedule-btn">确定</button>
+                        <input type="datetime-local" step="1" class="cg-input" id="cg-schedule-time" placeholder="选择开抢时间">
+                        <button class="cg-btn cg-btn-secondary cg-btn-small" id="cg-schedule-btn">⏰ 设定</button>
                     </div>
-                    <div class="cg-help-text">设置自动开抢时间，到时自动开始抢课</div>
+                    <div class="cg-help-text" style="margin-top: 5px;">到点自动启动监控（需保持页面登录且目标课程已加载）</div>
                     <div id="cg-timer-display" style="display: none;"></div>
-                </div>
-
-                <!-- 控制按钮 -->
-                <div class="cg-section">
-                    <div class="cg-btn-group">
-                        <button class="cg-btn cg-btn-primary" id="cg-start-btn" style="flex: 1;">🚀 开始抢课</button>
-                        <button class="cg-btn cg-btn-danger" id="cg-stop-btn" style="flex: 1;" disabled>⏹️ 停止</button>
-                    </div>
-                    <div class="cg-btn-group">
-                        <button class="cg-btn cg-btn-secondary cg-btn-small" id="cg-status-btn" style="flex: 1;">📊 查看状态</button>
-                        <button class="cg-btn cg-btn-secondary cg-btn-small" id="cg-debug-btn" style="flex: 1;">🔍 调试</button>
-                    </div>
                 </div>
 
                 <!-- 日志显示 -->
                 <div class="cg-section">
-                    <div class="cg-section-title">📝 运行日志</div>
+                    <div class="cg-section-head">
+                        <div class="cg-section-title">📝 运行日志</div>
+                        <button class="cg-btn cg-btn-ghost" id="cg-clear-log-btn" title="清空面板日志">🧹 清空</button>
+                    </div>
                     <div class="cg-log-area" id="cg-log-area"></div>
+                </div>
+            </div>
+            <div class="cg-footer">
+                <div class="cg-btn-group">
+                    <button class="cg-btn cg-btn-primary" id="cg-start-btn" style="flex: 1.25;">🚀 开始抢课</button>
+                    <button class="cg-btn cg-btn-danger" id="cg-stop-btn" style="flex: 0.75;" disabled>⏹️ 停止</button>
+                </div>
+                <div class="cg-btn-group">
+                    <button class="cg-btn cg-btn-secondary cg-btn-small" id="cg-status-btn" style="flex: 1;">📊 查看状态</button>
+                    <button class="cg-btn cg-btn-secondary cg-btn-small" id="cg-debug-btn" style="flex: 1;">🔍 调试</button>
                 </div>
             </div>
         `;
@@ -2831,14 +3242,15 @@
     // 添加拖拽功能
     makeDraggable(ui);
 
+    // 劫持日志函数以显示在UI中
+    interceptLogs();
+
     // 绑定事件
     bindUIEvents();
 
-    // 初始化课程列表
+    // 初始化课程列表与状态指标
     updateCourseList();
-
-    // 劫持日志函数以显示在UI中
-    interceptLogs();
+    updateStatusDisplay();
 
     console.log(
       "%c✨ UI界面已加载！可拖动面板到任意位置",
@@ -2846,9 +3258,10 @@
     );
   }
 
-  // 使UI可拖拽
+  // 使UI可拖拽（带视口边界钳制与按钮点击保护）
   function makeDraggable(element) {
     const header = element.querySelector(".cg-header");
+    if (!header) return;
     let pos1 = 0,
       pos2 = 0,
       pos3 = 0,
@@ -2856,64 +3269,168 @@
 
     header.onmousedown = dragMouseDown;
 
+    function clampToViewport(topVal, leftVal) {
+      const vw =
+        typeof window !== "undefined" && window.innerWidth
+          ? window.innerWidth
+          : 1280;
+      const vh =
+        typeof window !== "undefined" && window.innerHeight
+          ? window.innerHeight
+          : 800;
+      const width = element.offsetWidth || 320;
+      const minLeft = Math.min(8, vw - 80);
+      const maxLeft = Math.max(minLeft, vw - Math.min(width, vw - 16) - 8);
+      const maxTop = Math.max(8, vh - 52);
+      return {
+        top: Math.min(Math.max(8, topVal), maxTop),
+        left: Math.min(Math.max(minLeft, leftVal), maxLeft),
+      };
+    }
+
     function dragMouseDown(e) {
-      e.preventDefault();
+      if (
+        e &&
+        e.target &&
+        typeof e.target.closest === "function" &&
+        e.target.closest(".cg-controls")
+      ) {
+        return;
+      }
+      if (e && typeof e.preventDefault === "function") {
+        e.preventDefault();
+      }
       pos3 = e.clientX;
       pos4 = e.clientY;
-      document.onmouseup = closeDragElement;
-      document.onmousemove = elementDrag;
+      if (
+        typeof document.addEventListener === "function" &&
+        typeof document.removeEventListener === "function"
+      ) {
+        document.addEventListener("mouseup", closeDragElement);
+        document.addEventListener("mousemove", elementDrag);
+      } else {
+        document.onmouseup = closeDragElement;
+        document.onmousemove = elementDrag;
+      }
     }
 
     function elementDrag(e) {
-      e.preventDefault();
+      if (e && typeof e.preventDefault === "function") {
+        e.preventDefault();
+      }
       pos1 = pos3 - e.clientX;
       pos2 = pos4 - e.clientY;
       pos3 = e.clientX;
       pos4 = e.clientY;
-      element.style.top = element.offsetTop - pos2 + "px";
-      element.style.left = element.offsetLeft - pos1 + "px";
+      const clamped = clampToViewport(
+        element.offsetTop - pos2,
+        element.offsetLeft - pos1,
+      );
+      element.style.top = clamped.top + "px";
+      element.style.left = clamped.left + "px";
       element.style.right = "auto";
     }
 
     function closeDragElement() {
+      if (typeof document.removeEventListener === "function") {
+        document.removeEventListener("mouseup", closeDragElement);
+        document.removeEventListener("mousemove", elementDrag);
+      }
       document.onmouseup = null;
       document.onmousemove = null;
     }
   }
 
+  function updateFilterDraftBadge() {
+    const badge = document.getElementById("cg-filter-draft-badge");
+    if (!badge) return;
+    const tEl = document.getElementById("cg-time-filter");
+    const rEl = document.getElementById("cg-teacher-filter");
+    const pEl = document.getElementById("cg-replace-code");
+    let count = 0;
+    if (tEl && String(tEl.value || "").trim()) count++;
+    if (rEl && String(rEl.value || "").trim()) count++;
+    if (pEl && String(pEl.value || "").trim()) count++;
+    badge.textContent = count > 0 ? `已填 ${count} 项` : "未配置";
+    badge.className = count > 0 ? "cg-badge cg-badge-running" : "cg-badge";
+  }
+
+  function handleScheduleSubmit() {
+    const timeInput = document.getElementById("cg-schedule-time");
+    const timeValue = timeInput ? timeInput.value : "";
+
+    if (!timeValue) {
+      alert("请先选择开抢时间！");
+      return;
+    }
+
+    const scheduleTime = new Date(timeValue);
+    const now = new Date();
+
+    if (isNaN(scheduleTime.getTime()) || scheduleTime <= now) {
+      alert("开抢时间必须大于当前时间！");
+      return;
+    }
+
+    if (TARGET_COURSES.length === 0) {
+      alert("请先添加至少一门课程！");
+      return;
+    }
+
+    setScheduledStart(scheduleTime);
+  }
+
   // 绑定UI事件
   function bindUIEvents() {
-    // 关闭按钮
-    document.getElementById("cg-close-btn").onclick = () => {
-      document.getElementById("courseGrabberUI").style.display = "none";
-    };
+    const closeBtn = document.getElementById("cg-close-btn");
+    if (closeBtn) {
+      closeBtn.onclick = () => {
+        const ui = document.getElementById("courseGrabberUI");
+        if (ui) ui.style.display = "none";
+      };
+    }
 
-    // 最小化按钮
-    document.getElementById("cg-minimize-btn").onclick = () => {
-      const ui = document.getElementById("courseGrabberUI");
-      ui.classList.toggle("cg-minimized");
-      const btn = document.getElementById("cg-minimize-btn");
-      btn.textContent = ui.classList.contains("cg-minimized") ? "□" : "−";
-    };
+    const minimizeBtn = document.getElementById("cg-minimize-btn");
+    if (minimizeBtn) {
+      minimizeBtn.onclick = () => {
+        const ui = document.getElementById("courseGrabberUI");
+        if (!ui) return;
+        ui.classList.toggle("cg-minimized");
+        minimizeBtn.textContent = ui.classList.contains("cg-minimized")
+          ? "□"
+          : "−";
+      };
+    }
+
+    const clearLogBtn = document.getElementById("cg-clear-log-btn");
+    if (clearLogBtn) {
+      clearLogBtn.onclick = () => {
+        clearUILogs();
+      };
+    }
 
     // 添加课程
-    document.getElementById("cg-add-course").onclick = () => {
-      const code = document.getElementById("cg-course-code").value.trim();
-      const priority =
-        parseInt(document.getElementById("cg-course-priority").value) || 1;
+    const addCourseBtn = document.getElementById("cg-add-course");
+    const submitAddCourse = () => {
+      if (!guardCourseMutation("添加课程")) {
+        return;
+      }
+
+      const codeEl = document.getElementById("cg-course-code");
+      const prioEl = document.getElementById("cg-course-priority");
+      const code = (codeEl ? codeEl.value : "").trim();
+      const priority = parseInt(prioEl ? prioEl.value : "1", 10) || 1;
 
       if (!code) {
         alert("请输入课程号！");
         return;
       }
 
-      // 检查是否已存在
       if (TARGET_COURSES.some((c) => c.code === code)) {
         alert("该课程已存在！");
         return;
       }
 
-      // 获取替换课程和过滤器（使用querySelector作为备用方案）
       const replaceCodeEl = document.getElementById("cg-replace-code");
       const timeFilterEl = document.getElementById("cg-time-filter");
       const teacherFilterEl = document.getElementById("cg-teacher-filter");
@@ -2924,11 +3441,9 @@
         teacherFilterEl ? teacherFilterEl.value : ""
       ).trim();
 
-      // 构造最终要推入的课程对象，避免作用域或外部修改影响
       const finalCourse = { code: code, priority: priority };
       if (replaceCode) finalCourse.replaceCode = replaceCode;
 
-      // 使用安全的解析函数处理过滤器输入（避免被篡改的 Array.prototype.filter）
       const finalTimeFilter = safeParseFilterInput(timeFilterInput);
       if (finalTimeFilter.length > 0) {
         finalCourse.timeFilter = finalTimeFilter;
@@ -2939,15 +3454,15 @@
         finalCourse.teacherFilter = finalTeacherFilter;
       }
 
-      // 直接推入 finalCourse（是新对象）
+      resetInlineEditor();
       TARGET_COURSES.push(finalCourse);
 
-      // 清空所有输入
-      document.getElementById("cg-course-code").value = "";
-      document.getElementById("cg-course-priority").value = "1";
-      document.getElementById("cg-replace-code").value = "";
-      document.getElementById("cg-time-filter").value = "";
-      document.getElementById("cg-teacher-filter").value = "";
+      if (codeEl) codeEl.value = "";
+      if (prioEl) prioEl.value = "1";
+      if (replaceCodeEl) replaceCodeEl.value = "";
+      if (timeFilterEl) timeFilterEl.value = "";
+      if (teacherFilterEl) teacherFilterEl.value = "";
+      updateFilterDraftBadge();
 
       updateCourseList();
 
@@ -2960,159 +3475,427 @@
       if (finalCourse.teacherFilter && finalCourse.teacherFilter.length > 0) {
         logMsg += ` [教师过滤: ${finalCourse.teacherFilter.join(", ")}]`;
       }
-      addUILog("success", logMsg);
+      addUILog("success", logMsg, true);
     };
+
+    if (addCourseBtn) {
+      addCourseBtn.onclick = submitAddCourse;
+    }
+
+    for (const inputId of [
+      "cg-course-code",
+      "cg-course-priority",
+      "cg-time-filter",
+      "cg-teacher-filter",
+      "cg-replace-code",
+    ]) {
+      const el = document.getElementById(inputId);
+      if (el) {
+        el.onkeydown = (e) => {
+          if (e && e.key === "Enter") {
+            if (typeof e.preventDefault === "function") e.preventDefault();
+            submitAddCourse();
+          }
+        };
+        if (inputId !== "cg-course-code" && inputId !== "cg-course-priority") {
+          el.oninput = updateFilterDraftBadge;
+        }
+      }
+    }
 
     // 开始抢课
-    document.getElementById("cg-start-btn").onclick = () => {
-      if (TARGET_COURSES.length === 0) {
-        alert("请先添加至少一门课程！");
-        return;
-      }
-
-      window.grab.start();
-      document.getElementById("cg-start-btn").disabled = true;
-      document.getElementById("cg-stop-btn").disabled = false;
-      updateStatusDisplay();
-    };
+    const startBtn = document.getElementById("cg-start-btn");
+    if (startBtn) {
+      startBtn.onclick = () => {
+        if (TARGET_COURSES.length === 0) {
+          alert("请先添加至少一门课程！");
+          return;
+        }
+        if (editingCourseIndex !== null) {
+          resetInlineEditor();
+          updateCourseList();
+        }
+        window.grab.start();
+        updateStatusDisplay();
+      };
+    }
 
     // 停止抢课
-    document.getElementById("cg-stop-btn").onclick = () => {
-      window.grab.stop();
-      document.getElementById("cg-start-btn").disabled = false;
-      document.getElementById("cg-stop-btn").disabled = true;
-      updateStatusDisplay();
-    };
+    const stopBtn = document.getElementById("cg-stop-btn");
+    if (stopBtn) {
+      stopBtn.onclick = () => {
+        window.grab.stop();
+        updateStatusDisplay();
+      };
+    }
 
     // 查看状态
-    document.getElementById("cg-status-btn").onclick = () => {
-      window.grab.status();
-    };
+    const statusBtn = document.getElementById("cg-status-btn");
+    if (statusBtn) {
+      statusBtn.onclick = () => {
+        window.grab.status();
+      };
+    }
 
     // 调试
-    document.getElementById("cg-debug-btn").onclick = () => {
-      window.grab.debug();
-    };
+    const debugBtn = document.getElementById("cg-debug-btn");
+    if (debugBtn) {
+      debugBtn.onclick = () => {
+        window.grab.debug();
+      };
+    }
 
     // 定时开抢
-    document.getElementById("cg-schedule-btn").onclick = () => {
-      const timeInput = document.getElementById("cg-schedule-time");
-      const timeValue = timeInput.value;
-
-      if (!timeValue) {
-        alert("请先选择开抢时间！");
-        return;
-      }
-
-      const scheduleTime = new Date(timeValue);
-      const now = new Date();
-
-      if (scheduleTime <= now) {
-        alert("开抢时间必须大于当前时间！");
-        return;
-      }
-
-      if (TARGET_COURSES.length === 0) {
-        alert("请先添加至少一门课程！");
-        return;
-      }
-
-      setScheduledStart(scheduleTime);
-    };
+    const scheduleBtn = document.getElementById("cg-schedule-btn");
+    if (scheduleBtn) {
+      scheduleBtn.onclick = handleScheduleSubmit;
+    }
 
     // 定期更新状态
     setInterval(updateStatusDisplay, 1000);
   }
 
-  // 更新课程列表显示
+  // 更新课程列表显示（HTML 转义 + 可见文本零宽脱敏 + 表单原值分离）
   function updateCourseList() {
     const list = document.getElementById("cg-course-list");
+    if (!list) return;
+
+    lastRenderedCoursesSig = serializeCourseList(TARGET_COURSES);
+
+    const countBadge = document.getElementById("cg-course-count-badge");
+    if (countBadge) {
+      countBadge.textContent = `${TARGET_COURSES.length} 门`;
+    }
+
     if (TARGET_COURSES.length === 0) {
+      list.className = "cg-course-list";
       list.innerHTML =
-        '<div style="text-align: center; opacity: 0.6; padding: 20px;">暂无课程，请先添加课程</div>';
+        '<div class="cg-empty-state">暂无监控课程，请在上方输入课号或课程名添加</div>';
       return;
     }
 
-    list.innerHTML = TARGET_COURSES.map((course, index) => {
-      const hasConfig =
-        course.replaceCode || course.timeFilter || course.teacherFilter;
+    const locked = isCourseMutationLocked();
+    const hasOpenEditor = editingCourseIndex !== null;
+    list.className = hasOpenEditor
+      ? "cg-course-list cg-course-list-editing"
+      : "cg-course-list";
+
+    list.innerHTML = safeMap(TARGET_COURSES, (course, index) => {
+      const hasConfig = Boolean(
+        course.replaceCode ||
+          (course.timeFilter && course.timeFilter.length > 0) ||
+          (course.teacherFilter && course.teacherFilter.length > 0),
+      );
+      const badge = getCourseBadgeInfo(course);
+      const isEditingThis = editingCourseIndex === index;
+      const actionDisabledAttr =
+        locked || (hasOpenEditor && !isEditingThis) ? " disabled" : "";
 
       let filterHTML = "";
       if (hasConfig) {
         filterHTML = '<div class="cg-course-filters">';
         if (course.replaceCode) {
-          filterHTML += `<div class="cg-course-filter-item"><span class="cg-filter-label">🔄 替换:</span><span>${course.replaceCode}</span></div>`;
+          filterHTML += `<div class="cg-course-filter-item"><span class="cg-filter-label">🔄 替换</span><span>${safeUIHtml(course.replaceCode)}</span></div>`;
         }
-        if (course.timeFilter) {
-          filterHTML += `<div class="cg-course-filter-item"><span class="cg-filter-label">⏰ 时间:</span><span>${course.timeFilter.join(", ")}</span></div>`;
+        if (course.timeFilter && course.timeFilter.length > 0) {
+          filterHTML += `<div class="cg-course-filter-item"><span class="cg-filter-label">⏰ 时间</span><span>${safeUIHtml(course.timeFilter.join(", "))}</span></div>`;
         }
-        if (course.teacherFilter) {
-          filterHTML += `<div class="cg-course-filter-item"><span class="cg-filter-label">👨‍🏫 教师:</span><span>${course.teacherFilter.join(", ")}</span></div>`;
+        if (course.teacherFilter && course.teacherFilter.length > 0) {
+          filterHTML += `<div class="cg-course-filter-item"><span class="cg-filter-label">👨‍🏫 教师</span><span>${safeUIHtml(course.teacherFilter.join(", "))}</span></div>`;
         }
         filterHTML += "</div>";
       } else {
         filterHTML =
-          '<div class="cg-course-meta" style="opacity: 0.6;">🔓 无配置</div>';
+          '<div class="cg-course-meta">不限教学班时间与教师</div>';
       }
+
+      let editorHTML = "";
+      if (isEditingThis) {
+        const rawPriority = String(course.priority ?? 1);
+        const rawReplace = String(course.replaceCode || "");
+        const rawTime = Array.isArray(course.timeFilter)
+          ? course.timeFilter.join(", ")
+          : "";
+        const rawTeacher = Array.isArray(course.teacherFilter)
+          ? course.teacherFilter.join(", ")
+          : "";
+
+        editorHTML = `
+                    <div class="cg-inline-editor" id="cg-inline-editor-${index}">
+                        <div class="cg-inline-editor-grid">
+                            <div class="cg-field">
+                                <span class="cg-field-label">优先级</span>
+                                <input type="number" class="cg-input cg-filter-input" id="cg-edit-priority-${index}" min="1" value="${escapeHtml(rawPriority)}">
+                            </div>
+                            <div class="cg-field">
+                                <span class="cg-field-label">替换课号（可选）</span>
+                                <input type="text" class="cg-input cg-filter-input" id="cg-edit-replace-${index}" placeholder="留空不替换" value="${escapeHtml(rawReplace)}">
+                            </div>
+                        </div>
+                        <div class="cg-field">
+                            <span class="cg-field-label">时间过滤（逗号分隔）</span>
+                            <input type="text" class="cg-input cg-filter-input" id="cg-edit-time-${index}" placeholder="例: 星期一,第1-2节" value="${escapeHtml(rawTime)}">
+                        </div>
+                        <div class="cg-field">
+                            <span class="cg-field-label">教师过滤（逗号分隔）</span>
+                            <input type="text" class="cg-input cg-filter-input" id="cg-edit-teacher-${index}" placeholder="例: 张三,讲师" value="${escapeHtml(rawTeacher)}">
+                        </div>
+                        <div class="cg-btn-group" style="margin-top: 2px;">
+                            <button class="cg-btn cg-btn-primary cg-btn-small" id="cg-save-edit-${index}" onclick="window.saveCourseEditUI(${index})" style="flex: 1;">💾 保存</button>
+                            <button class="cg-btn cg-btn-secondary cg-btn-small" id="cg-cancel-edit-${index}" onclick="window.cancelCourseEditUI()" style="flex: 1;">↩ 返回</button>
+                        </div>
+                    </div>
+                `;
+      }
+
+      const editSvg =
+        '<svg class="cg-icon-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"></path><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"></path></svg>';
+      const trashSvg =
+        '<svg class="cg-icon-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18"></path><path d="M8 6V4h8v2"></path><path d="M19 6l-1 14H6L5 6"></path></svg>';
 
       return `
                 <div class="cg-course-item">
-                    <div class="cg-course-info">
-                        <div class="cg-course-code">${course.code} <span class="cg-badge">优先级: ${course.priority}</span></div>
-                        ${filterHTML}
+                    <div class="cg-course-main">
+                        <div class="cg-course-info">
+                            <div class="cg-course-code">
+                                <span>${safeUIHtml(course.code)}</span>
+                                <span class="cg-badge">P${escapeHtml(course.priority)}</span>
+                                <span class="${badge.className}" id="cg-course-state-${index}">${safeUIHtml(badge.text)}</span>
+                            </div>
+                            ${filterHTML}
+                        </div>
+                        <div class="cg-course-actions">
+                            <button class="cg-btn cg-btn-secondary cg-btn-small cg-icon-btn" id="cg-edit-btn-${index}" onclick="window.editCourseUI(${index})" title="编辑课程参数" aria-label="编辑课程参数"${actionDisabledAttr}>${editSvg}</button>
+                            <button class="cg-btn cg-btn-danger cg-btn-small cg-icon-btn" id="cg-remove-btn-${index}" onclick="window.removeCourseUI(${index})" title="移除课程" aria-label="移除课程"${actionDisabledAttr}>${trashSvg}</button>
+                        </div>
                     </div>
-                    <div class="cg-course-actions">
-                        <button class="cg-btn cg-btn-secondary cg-btn-small" onclick="window.editCourseUI(${index})" title="编辑过滤器">✏️</button>
-                        <button class="cg-btn cg-btn-danger cg-btn-small" onclick="window.removeCourseUI(${index})" title="删除课程">🗑️</button>
-                    </div>
+                    ${editorHTML}
                 </div>
             `;
     }).join("");
+
+    // 若处于行内编辑态，直接向 DOM input 赋原始业务字符串并绑定按钮回调
+    if (editingCourseIndex !== null && TARGET_COURSES[editingCourseIndex]) {
+      const idx = editingCourseIndex;
+      const targetCourse = TARGET_COURSES[idx];
+      const pInput = document.getElementById(`cg-edit-priority-${idx}`);
+      const rInput = document.getElementById(`cg-edit-replace-${idx}`);
+      const tInput = document.getElementById(`cg-edit-time-${idx}`);
+      const mInput = document.getElementById(`cg-edit-teacher-${idx}`);
+      if (pInput) pInput.value = String(targetCourse.priority ?? 1);
+      if (rInput) rInput.value = String(targetCourse.replaceCode || "");
+      if (tInput) {
+        tInput.value = Array.isArray(targetCourse.timeFilter)
+          ? targetCourse.timeFilter.join(", ")
+          : "";
+      }
+      if (mInput) {
+        mInput.value = Array.isArray(targetCourse.teacherFilter)
+          ? targetCourse.teacherFilter.join(", ")
+          : "";
+      }
+      const saveBtn = document.getElementById(`cg-save-edit-${idx}`);
+      if (saveBtn) saveBtn.onclick = () => window.saveCourseEditUI(idx);
+      const cancelBtn = document.getElementById(`cg-cancel-edit-${idx}`);
+      if (cancelBtn) cancelBtn.onclick = () => window.cancelCourseEditUI();
+      const editorEl = document.getElementById(`cg-inline-editor-${idx}`);
+      if (editorEl && typeof editorEl.scrollIntoView === "function") {
+        editorEl.scrollIntoView({ block: "nearest" });
+      }
+    }
+
+    // 为卡片编辑/删除按钮同步绑定属性回调，兼容不解析内联 onclick 字符串的环境
+    for (let i = 0; i < TARGET_COURSES.length; i++) {
+      const editBtn = document.getElementById(`cg-edit-btn-${i}`);
+      if (editBtn) editBtn.onclick = () => window.editCourseUI(i);
+      const removeBtn = document.getElementById(`cg-remove-btn-${i}`);
+      if (removeBtn) removeBtn.onclick = () => window.removeCourseUI(i);
+    }
+  }
+
+  function verifyListConsistencyBeforeAction() {
+    const currentListSig = serializeCourseList(TARGET_COURSES);
+    if (editingCourseIndex !== null) {
+      if (
+        currentListSig !== editingListBaseSig ||
+        TARGET_COURSES[editingCourseIndex] !== editingTargetRef ||
+        serializeCourse(editingTargetRef) !== editingBaseSig
+      ) {
+        resetInlineEditor();
+        updateCourseList();
+        addUILog(
+          "warning",
+          "检测到课程列表已被外部修改，已关闭过期编辑并刷新列表",
+          true,
+        );
+        return false;
+      }
+    } else if (
+      lastRenderedCoursesSig &&
+      currentListSig !== lastRenderedCoursesSig
+    ) {
+      updateCourseList();
+      addUILog(
+        "warning",
+        "检测到课程列表已被外部修改，已自动刷新，请重新操作",
+        true,
+      );
+      return false;
+    }
+    return true;
   }
 
   // 删除课程（UI调用）
   window.removeCourseUI = (index) => {
+    if (!guardCourseMutation("删除课程")) {
+      return false;
+    }
+    if (!verifyListConsistencyBeforeAction()) {
+      return false;
+    }
+    if (editingCourseIndex !== null && editingCourseIndex !== index) {
+      addUILog("warning", "请先保存或返回当前正在编辑的课程", true);
+      return false;
+    }
+
     const course = TARGET_COURSES[index];
-    if (confirm(`确定要删除课程 ${course.code} 吗？`)) {
+    if (!course) return false;
+
+    const ok =
+      typeof confirm === "function"
+        ? confirm(`确定要移除课程 ${course.code} 吗？`)
+        : true;
+    if (ok) {
+      resetInlineEditor();
       TARGET_COURSES.splice(index, 1);
       updateCourseList();
-      addUILog("warning", `已删除课程: ${course.code}`);
+      updateStatusDisplay();
+      addUILog("warning", `已删除课程: ${course.code}`, true);
+      return true;
     }
+    return false;
   };
 
-  // 编辑课程过滤器（UI调用）
-  window.editCourseUI = (index) => {
+  // 保存行内课程编辑（UI调用）
+  window.saveCourseEditUI = (index) => {
+    if (!guardCourseMutation("保存课程修改")) {
+      return false;
+    }
+    const currentListSig = serializeCourseList(TARGET_COURSES);
+    if (
+      editingCourseIndex === null ||
+      editingCourseIndex !== index ||
+      currentListSig !== editingListBaseSig ||
+      TARGET_COURSES[index] !== editingTargetRef ||
+      serializeCourse(editingTargetRef) !== editingBaseSig
+    ) {
+      resetInlineEditor();
+      updateCourseList();
+      addUILog(
+        "warning",
+        "课程列表已被外部修改，已拒绝过期保存以防止覆盖其他课程",
+        true,
+      );
+      return false;
+    }
+
     const course = TARGET_COURSES[index];
+    const pInput = document.getElementById(`cg-edit-priority-${index}`);
+    const rInput = document.getElementById(`cg-edit-replace-${index}`);
+    const tInput = document.getElementById(`cg-edit-time-${index}`);
+    const mInput = document.getElementById(`cg-edit-teacher-${index}`);
+
+    const nextPriority = parseInt(pInput ? pInput.value : "", 10);
+    if (!isNaN(nextPriority) && nextPriority >= 1) {
+      course.priority = nextPriority;
+    }
+
+    const nextReplace = (rInput ? rInput.value : "").trim();
+    if (nextReplace) {
+      course.replaceCode = nextReplace;
+    } else {
+      delete course.replaceCode;
+    }
+
+    const parsedTime = safeParseFilterInput(tInput ? tInput.value : "");
+    if (parsedTime.length > 0) {
+      course.timeFilter = parsedTime;
+    } else {
+      delete course.timeFilter;
+    }
+
+    const parsedTeacher = safeParseFilterInput(mInput ? mInput.value : "");
+    if (parsedTeacher.length > 0) {
+      course.teacherFilter = parsedTeacher;
+    } else {
+      delete course.teacherFilter;
+    }
+
+    resetInlineEditor();
+    updateCourseList();
+    addUILog("info", `已更新课程 ${course.code} 的配置`, true);
+    return true;
+  };
+
+  window.cancelCourseEditUI = () => {
+    resetInlineEditor();
+    updateCourseList();
+  };
+
+  // 编辑课程配置（UI调用：优先展开面板行内编辑，零阻塞 prompt）
+  window.editCourseUI = (index) => {
+    if (!guardCourseMutation("编辑课程")) {
+      return false;
+    }
+    if (!verifyListConsistencyBeforeAction()) {
+      return false;
+    }
+
+    const course = TARGET_COURSES[index];
+    if (!course) return false;
+
+    const listEl = document.getElementById("cg-course-list");
+    if (listEl) {
+      if (editingCourseIndex === index) {
+        resetInlineEditor();
+      } else {
+        editingCourseIndex = index;
+        editingTargetRef = course;
+        editingBaseSig = serializeCourse(course);
+        editingListBaseSig = serializeCourseList(TARGET_COURSES);
+      }
+      updateCourseList();
+      return true;
+    }
+
+    if (typeof prompt !== "function") {
+      return false;
+    }
 
     const replaceCode = prompt(
       `编辑课程 ${course.code} 的替换课程\n\n输入要替换的课程号，留空表示不替换\n例如: 23306047`,
       course.replaceCode || "",
     );
-
-    if (replaceCode === null) return; // 用户取消
+    if (replaceCode === null) return false;
 
     const timeFilter = prompt(
       `编辑课程 ${course.code} 的时间过滤器\n\n多个关键词用逗号分隔，留空表示不过滤\n例如: 星期一,第1-2节`,
       course.timeFilter ? course.timeFilter.join(",") : "",
     );
-
-    if (timeFilter === null) return; // 用户取消
+    if (timeFilter === null) return false;
 
     const teacherFilter = prompt(
       `编辑课程 ${course.code} 的教师过滤器\n\n多个关键词用逗号分隔，留空表示不过滤\n例如: 张三,讲师`,
       course.teacherFilter ? course.teacherFilter.join(",") : "",
     );
+    if (teacherFilter === null) return false;
 
-    if (teacherFilter === null) return; // 用户取消
-
-    // 更新课程配置
     if (replaceCode.trim()) {
       course.replaceCode = replaceCode.trim();
     } else {
       delete course.replaceCode;
     }
 
-    // 使用安全的解析函数处理过滤器输入（避免被篡改的 Array.prototype.filter）
     const parsedTimeFilter = safeParseFilterInput(timeFilter);
     if (parsedTimeFilter.length > 0) {
       course.timeFilter = parsedTimeFilter;
@@ -3127,79 +3910,283 @@
       delete course.teacherFilter;
     }
 
-    updateCourseList();
-    addUILog("info", `已更新课程 ${course.code} 的过滤器`);
+    addUILog("info", `已更新课程 ${course.code} 的过滤器`, true);
+    return true;
   };
 
-  // 更新状态显示
+  // 更新状态显示、派生指标、按钮锁定与卡片就地徽章同步
   function updateStatusDisplay() {
     const statusText = document.getElementById("cg-status-text");
+    const minText = document.getElementById("cg-minimized-text");
+    const minDot = document.getElementById("cg-minimized-dot");
+    const attemptsEl = document.getElementById("cg-metric-attempts");
+    const activeEl = document.getElementById("cg-metric-active");
+    const selectedEl = document.getElementById("cg-metric-selected");
+
+    const displayedActive = isRunning ? activeCourses.size : 0;
+    const totalConfigured = TARGET_COURSES.length;
+    const locked = isCourseMutationLocked();
+
+    if (attemptsEl) attemptsEl.textContent = String(attemptCount);
+    if (activeEl) activeEl.textContent = String(displayedActive);
+    if (selectedEl) selectedEl.textContent = String(selectedCourses.size);
 
     if (statusText) {
       if (isRunning) {
         statusText.innerHTML = '<span class="cg-status-dot"></span>运行中';
         statusText.className = "cg-badge-running";
+      } else if (isScheduled) {
+        statusText.textContent = "定时待命";
+        statusText.className = "cg-badge-warning";
+      } else if (Date.now() < uiMutationCooldownUntil) {
+        statusText.textContent = "收尾冷却中";
+        statusText.className = "cg-badge-warning";
       } else {
         statusText.textContent = "未运行";
         statusText.className = "";
       }
     }
-  }
 
-  // 添加UI日志
-  function addUILog(type, message) {
-    const logArea = document.getElementById("cg-log-area");
-    if (!logArea) return;
+    if (minText) {
+      if (isRunning) {
+        minText.textContent = `抢课中 · 已选 ${selectedCourses.size}/${Math.max(totalConfigured, displayedActive)}`;
+      } else if (isScheduled) {
+        minText.textContent = "自动抢课 · 定时待命";
+      } else {
+        minText.textContent = `自动抢课 · 待命 (${totalConfigured})`;
+      }
+    }
+    if (minDot) {
+      minDot.className = isRunning
+        ? "cg-status-dot"
+        : isScheduled
+          ? "cg-status-dot cg-status-dot-scheduled"
+          : "cg-status-dot cg-status-dot-idle";
+    }
 
-    const time = new Date().toLocaleTimeString();
-    const logItem = document.createElement("div");
-    logItem.className = `cg-log-item cg-log-${type}`;
-    logItem.textContent = `[${time}] ${message}`;
+    const startBtn = document.getElementById("cg-start-btn");
+    if (startBtn) startBtn.disabled = Boolean(isRunning || isScheduled);
+    const stopBtn = document.getElementById("cg-stop-btn");
+    if (stopBtn) stopBtn.disabled = !isRunning;
+    const addBtn = document.getElementById("cg-add-course");
+    if (addBtn) addBtn.disabled = locked;
 
-    logArea.appendChild(logItem);
-    logArea.scrollTop = logArea.scrollHeight;
+    const currentListSig = serializeCourseList(TARGET_COURSES);
 
-    // 限制日志数量
-    while (logArea.children.length > 100) {
-      logArea.removeChild(logArea.firstChild);
+    if (editingCourseIndex !== null) {
+      if (
+        locked ||
+        currentListSig !== editingListBaseSig ||
+        TARGET_COURSES[editingCourseIndex] !== editingTargetRef ||
+        serializeCourse(editingTargetRef) !== editingBaseSig
+      ) {
+        resetInlineEditor();
+        updateCourseList();
+        return;
+      }
+    } else if (currentListSig !== lastRenderedCoursesSig) {
+      updateCourseList();
+      return;
+    }
+
+    // 签名未变时仅就地更新各卡片状态徽章与按钮禁用态，绝不重建 innerHTML
+    const hasOpenEditor = editingCourseIndex !== null;
+    for (let i = 0; i < TARGET_COURSES.length; i++) {
+      const badgeEl = document.getElementById(`cg-course-state-${i}`);
+      if (badgeEl) {
+        const info = getCourseBadgeInfo(TARGET_COURSES[i]);
+        const safeText = sanitizeUITextForHostDOM(info.text);
+        if (badgeEl.textContent !== safeText) badgeEl.textContent = safeText;
+        if (badgeEl.className !== info.className)
+          badgeEl.className = info.className;
+      }
+      const editBtn = document.getElementById(`cg-edit-btn-${i}`);
+      const removeBtn = document.getElementById(`cg-remove-btn-${i}`);
+      const btnDisabled = locked || (hasOpenEditor && editingCourseIndex !== i);
+      if (editBtn) editBtn.disabled = btnDisabled;
+      if (removeBtn) removeBtn.disabled = btnDisabled;
     }
   }
 
-  // 劫持日志函数
+  function clearUILogs() {
+    const logArea = document.getElementById("cg-log-area");
+    if (logArea) {
+      if (typeof logArea.removeChild === "function") {
+        while (logArea.firstChild) {
+          logArea.removeChild(logArea.firstChild);
+        }
+      }
+      logArea.innerHTML = "";
+      if (Array.isArray(logArea.children)) {
+        logArea.children.length = 0;
+      }
+    }
+    uiLogEntries = [];
+    uiLogEpoch += 1;
+  }
+
+  // 添加UI日志（带宿主冲突词零宽脱敏与里程碑分代滑窗折叠）
+  function addUILog(type, message, forceNewEpoch = false) {
+    const logArea = document.getElementById("cg-log-area");
+    if (!logArea) return;
+
+    const safeMessage = sanitizeUITextForHostDOM(message);
+    const time = new Date().toLocaleTimeString();
+    const isMilestone =
+      Boolean(forceNewEpoch) || type === "success" || type === "error";
+
+    if (isMilestone) {
+      uiLogEpoch += 1;
+    } else {
+      const sigKey = `${type}::${safeMessage}`;
+      const minIdx = Math.max(0, uiLogEntries.length - 30);
+      for (let i = uiLogEntries.length - 1; i >= minIdx; i--) {
+        const entry = uiLogEntries[i];
+        if (entry.epoch !== uiLogEpoch) {
+          break;
+        }
+        if (entry.key === sigKey && entry.el) {
+          entry.count += 1;
+          entry.el.textContent = `[${time}] ${safeMessage} ×${entry.count}`;
+          logArea.scrollTop = logArea.scrollHeight;
+          return;
+        }
+      }
+    }
+
+    const logItem = document.createElement("div");
+    logItem.className = `cg-log-item cg-log-${type}`;
+    logItem.textContent = `[${time}] ${safeMessage}`;
+
+    logArea.appendChild(logItem);
+    const entryEpoch = isMilestone ? ++uiLogEpoch : uiLogEpoch;
+    uiLogEntries.push({
+      el: logItem,
+      epoch: entryEpoch,
+      key: `${type}::${safeMessage}`,
+      count: 1,
+    });
+    logArea.scrollTop = logArea.scrollHeight;
+
+    while (logArea.children && logArea.children.length > 100) {
+      if (typeof logArea.removeChild === "function" && logArea.firstChild) {
+        logArea.removeChild(logArea.firstChild);
+      } else if (Array.isArray(logArea.children)) {
+        logArea.children.shift();
+      } else {
+        break;
+      }
+      if (uiLogEntries.length > 100) {
+        uiLogEntries.shift();
+      }
+    }
+  }
+
+  // 注册内部日志钩子并保持 window.log 纯别名兼容（无双写）
   function interceptLogs() {
-    const originalLog = log;
-    window.log = function (message, type = "info", courseCode = null) {
-      originalLog(message, type, courseCode);
-      const prefix = courseCode ? `[${courseCode}] ` : "";
-      addUILog(type, prefix + message);
+    uiLogHook = function (type, message, courseCode) {
+      const msgStr = String(message == null ? "" : message);
+
+      // 1. 分段单调有界续期在途选退课保护锁
+      if (
+        msgStr.startsWith("🔄 检测到需要替换课程 ") ||
+        msgStr === "找到退选按钮，正在点击..."
+      ) {
+        uiMutationCooldownUntil = Math.max(
+          uiMutationCooldownUntil,
+          Date.now() + 4200,
+        );
+      } else if (
+        msgStr === "正在点击确定按钮..." ||
+        msgStr.startsWith("✅ 退选成功，立即选择新课程")
+      ) {
+        uiMutationCooldownUntil = Math.max(
+          uiMutationCooldownUntil,
+          Date.now() + 4000,
+        );
+      } else if (
+        msgStr === "找到选课元素，正在点击..." ||
+        msgStr === "已点击确认按钮"
+      ) {
+        uiMutationCooldownUntil = Math.max(
+          uiMutationCooldownUntil,
+          Date.now() + 5000,
+        );
+      }
+
+      const isSyncMilestone =
+        msgStr.startsWith("🚀 开始监控") ||
+        msgStr === "⏹️ 抢课脚本已停止" ||
+        msgStr.startsWith("已达到最大尝试次数") ||
+        msgStr === "所有课程已完成" ||
+        msgStr.startsWith("⏰ 定时") ||
+        msgStr.startsWith("✅ 已添加课程 ") ||
+        msgStr.startsWith("🗑️ 已从监控列表中移除课程 ") ||
+        msgStr === "✅ 已更新课程配置" ||
+        msgStr.startsWith("🎊 确认选课成功:");
+
+      const needsDeferredSync =
+        msgStr.includes("所有教学班都存在时间冲突") ||
+        (msgStr.startsWith("❌ 课程 ") && msgStr.includes("停止该课程抢课")) ||
+        msgStr.startsWith("🎊 确认选课成功:");
+
+      // 2. 过滤每秒轮询心跳与三空格缩进过滤调试子行（保留控制台输出）
+      const skipInPanel =
+        /^第 \d+ 次尝试抢课(?:\s|$)/.test(msgStr) ||
+        msgStr.startsWith("🔍 过滤器检查 -") ||
+        msgStr.startsWith("   ");
+
+      if (!skipInPanel) {
+        const prefix = courseCode ? `[${courseCode}] ` : "";
+        addUILog(type, prefix + msgStr, isSyncMilestone);
+      }
+
+      if (isSyncMilestone) {
+        updateStatusDisplay();
+      }
+      if (needsDeferredSync && typeof Promise !== "undefined") {
+        Promise.resolve().then(() => {
+          updateStatusDisplay();
+        });
+      }
     };
+
+    window.log = log;
   }
 
   // 设置定时开抢
   function setScheduledStart(targetTime) {
-    // 取消之前的定时器
     if (schedulerIntervalId) {
       clearInterval(schedulerIntervalId);
+      schedulerIntervalId = null;
+    }
+
+    if (editingCourseIndex !== null) {
+      resetInlineEditor();
+      updateCourseList();
     }
 
     scheduledTime = targetTime;
     isScheduled = true;
 
-    // 显示倒计时
     const timerDisplay = document.getElementById("cg-timer-display");
-    timerDisplay.style.display = "block";
-    timerDisplay.className = "cg-timer-display cg-timer-active";
+    if (timerDisplay) {
+      timerDisplay.style.display = "block";
+      timerDisplay.style.animation = "";
+      timerDisplay.className = "cg-timer-display cg-timer-active";
+    }
 
-    // 禁用立即开始按钮
-    document.getElementById("cg-start-btn").disabled = true;
-    document.getElementById("cg-schedule-btn").textContent = "❌ 取消";
-    document.getElementById("cg-schedule-btn").onclick = cancelScheduledStart;
+    const scheduleBtn = document.getElementById("cg-schedule-btn");
+    if (scheduleBtn) {
+      scheduleBtn.textContent = "⏰ 撤回";
+      scheduleBtn.onclick = cancelScheduledStart;
+    }
 
-    addUILog("info", `已设置定时开抢: ${targetTime.toLocaleString()}`);
     log(
       `⏰ 定时开抢已设置，将在 ${targetTime.toLocaleString()} 自动开始`,
       "success",
     );
+    updateStatusDisplay();
 
     // 启动倒计时
     schedulerIntervalId = setInterval(() => {
@@ -3207,25 +4194,25 @@
       const diff = scheduledTime - now;
 
       if (diff <= 0) {
-        // 时间到，开始抢课
         clearInterval(schedulerIntervalId);
+        schedulerIntervalId = null;
         isScheduled = false;
-        timerDisplay.style.display = "none";
+        if (timerDisplay) {
+          timerDisplay.style.display = "none";
+          timerDisplay.style.animation = "";
+        }
 
-        addUILog("success", "⏰ 定时时间已到，开始抢课！");
+        const btn = document.getElementById("cg-schedule-btn");
+        if (btn) {
+          btn.textContent = "⏰ 设定";
+          btn.onclick = handleScheduleSubmit;
+        }
+
         log("⏰ 定时时间已到，自动开始抢课！", "success");
 
-        // 重置按钮
-        document.getElementById("cg-schedule-btn").textContent = "⏰ 设置";
-        document.getElementById("cg-schedule-btn").onclick =
-          document.getElementById("cg-schedule-btn").onclick;
-
-        // 开始抢课
         window.grab.start();
-        document.getElementById("cg-start-btn").disabled = true;
-        document.getElementById("cg-stop-btn").disabled = false;
+        updateStatusDisplay();
       } else {
-        // 更新倒计时显示
         updateCountdown(diff);
       }
     }, 100);
@@ -3235,46 +4222,26 @@
   function cancelScheduledStart() {
     if (schedulerIntervalId) {
       clearInterval(schedulerIntervalId);
+      schedulerIntervalId = null;
     }
 
     scheduledTime = null;
     isScheduled = false;
 
     const timerDisplay = document.getElementById("cg-timer-display");
-    timerDisplay.style.display = "none";
+    if (timerDisplay) {
+      timerDisplay.style.display = "none";
+      timerDisplay.style.animation = "";
+    }
 
-    document.getElementById("cg-start-btn").disabled = false;
-    document.getElementById("cg-schedule-btn").textContent = "⏰ 设置";
-
-    // 重新绑定设置事件
     const scheduleBtn = document.getElementById("cg-schedule-btn");
-    scheduleBtn.onclick = () => {
-      const timeInput = document.getElementById("cg-schedule-time");
-      const timeValue = timeInput.value;
+    if (scheduleBtn) {
+      scheduleBtn.textContent = "⏰ 设定";
+      scheduleBtn.onclick = handleScheduleSubmit;
+    }
 
-      if (!timeValue) {
-        alert("请先选择开抢时间！");
-        return;
-      }
-
-      const scheduleTime = new Date(timeValue);
-      const now = new Date();
-
-      if (scheduleTime <= now) {
-        alert("开抢时间必须大于当前时间！");
-        return;
-      }
-
-      if (TARGET_COURSES.length === 0) {
-        alert("请先添加至少一门课程！");
-        return;
-      }
-
-      setScheduledStart(scheduleTime);
-    };
-
-    addUILog("warning", "已取消定时开抢");
     log("⏰ 定时开抢已取消", "warning");
+    updateStatusDisplay();
   }
 
   // 更新倒计时显示
@@ -3297,9 +4264,11 @@
 
     timerDisplay.textContent = `⏰ ${timeString}`;
 
-    // 最后10秒加速闪烁
+    // 最后10秒加速脉冲（使用已定义的 cg-timer-pulse）
     if (totalSeconds <= 10 && totalSeconds > 0) {
-      timerDisplay.style.animation = "timerPulse 0.5s infinite";
+      timerDisplay.style.animation = "cg-timer-pulse 0.6s infinite";
+    } else {
+      timerDisplay.style.animation = "";
     }
   }
 
