@@ -43,8 +43,8 @@
      - `click()`：置 `this.clicked = true; this.clickCount = (this.clickCount || 0) + 1;`；仅当 `typeof this.onclick === "function"` 时调用 `this.onclick({ target: this, preventDefault() {}, stopPropagation() {} })`（绝不 `eval` 字符串型 `attrs.onclick`，从而让 `onclick="searchCourses()"` / `onclick="chooseCourseZzxk(...)"` 既能安全命中 `[onclick]` 属性选择器又不会因未定义宿主全局函数抛错）。
      - `innerHTML` getter 与 setter：getter 返回 `this._innerHTML || ""`；setter **每次赋值（无论空串或非空 HTML）均先递归从 `elements` 映射表注销当前全部旧子孙 ID 并重置 `this.children = []`**，随后解析 HTML 中的带 `id` 或表单/按钮/文本容器子节点挂入 `this.children`（建立 `parentElement` 链并提取按钮文本与属性），确保列表重绘后 `getElementById("cg-course-state-0")` 永远指向最新节点。
      - `textContent` getter/setter：叶子节点返回自身文本，容器节点递归拼接自身去标签文本与全部 `children` 的 `textContent`，精确还原 `document.body.textContent` 祖先文本聚合。
-     - `appendChild`、`removeChild`、`firstChild`、`lastChild`、`getAttribute`、`setAttribute`、`classList`（`add`/`remove`/`toggle`/`contains`）、`matches`、`closest`、`querySelector`、`querySelectorAll`（支持后代选择器如 `table tbody tr.body_tr`、`table tbody tr`、类选择器 `.panel-heading.kc_head`、属性选择器 `button[onclick*="search"]`、`input[name="right_kchid"]`、`[id^="right_"]`、`[role="dialog"]`、`[onclick]` 及 `"*"`；未知选择器安全返回 `[]` / `null`）。
-   - 提供 `mountTeachingClassRow({ courseCode, className, teacher, timeInfo, capacity })` 辅助函数：严格按 `table > tbody > tr.body_tr` 层级构造含 `td.kch_id`、`td.jxbmc`、`td.jsxmzc`、`td.sksj`、`td.rsxx` 及 `<button onclick="chooseCourseZzxk()">选课</button>` 的标准正方教学班表格并挂入 `document.body`，返回 `{ table, row, selectBtn }`。
+     - `appendChild`、`removeChild`、`firstChild`、`lastChild`、`getAttribute`、`setAttribute`、`classList`（`add`/`remove`/`toggle`/`contains`）、`matches`、`closest`、`querySelector`、`querySelectorAll`（**必须先按顶层逗号 `,` 拆分并集选择器组、按文档树前序合并去重**，完整支持 `'button, a, input[type="button"]'`、`'.jxbmc, td.jxbmc'`、`'.full, td.full'`、`'.outer_xkxx_list, [id^="right_"]'`、`'li.list-group-item, table tbody tr, tr'`、`'.modal, .bootbox, [role="dialog"]'`、`table tbody tr.body_tr`、`button[onclick*="search"]`、`input[name="right_kchid"]`、`[onclick]` 及 `"*"`）。
+   - 提供 `mountTeachingClassRow({ courseCode, className, teacher, timeInfo, capacity })`（构造 `table > tbody > tr.body_tr`）与 `mountSelectedCourseRow({ courseCode, courseName })`（构造 `div#right_${courseCode}.outer_xkxx_list > ul#right_ul_${courseCode} > (input[name="right_kchid"][value="${courseCode}"] + li.list-group-item > button[onclick="cancelCourseZzxk()"]("退选"))` 及 `div.bootbox[role="dialog"]("你是否退选") > button[data-bb-handler="ok"]("确定")`）两个标准正方 DOM 辅助函数。
    - 默认在 `document.body` 挂载搜索按钮 `searchBtn`（`<button onclick="searchCourses()">查询</button>`），供断言 `searchBtn.clicked === true`。
    - 注入 `console: { log() {}, warn() {}, error() {}, table() {} }`、`window.getComputedStyle`、以及同时挂在 VM 全局与 `window` 上的 `alert`（记录 `alerts` 数组）、`confirm`（默认返回 `true`）、`prompt`（统计 `promptCalls` 并返回 `null`）、`Notification` 桩。
 3. **逐回调冲刷 Promise 微任务的异步假时钟 `async advanceTime(ms)`**：
@@ -55,27 +55,27 @@
 1. **真实多轮空轮询零增长滑窗折叠、`searchBtn.click()` 刷新验证与清空**：
    - 面板添加两门课后调用 `window.grab.start()`，执行 `await advanceTime(3500)` 驱动多轮轮询并触发第 3 轮 `refreshCourseList()`，先断言 `searchBtn.clicked === true`（证明刷新链路真实跑通未进 catch），记录此时 `baselineCount = logArea.children.length`。
    - 再执行 `await advanceTime(4000)` 跑完后续多轮交替轮询与新一轮刷新，断言：（a）`logArea.children.length === baselineCount`（严格零增长）；（b）无任何匹配 `/第 \d+ 次尝试抢课/` 的心跳行，且两门课轮询行与刷新行均出现 `×2` 及以上计数；（c）调用 `window.log("外部单次日志", "info")` 严格只新增 `1` 个节点；（d）点击 `mustGet(document, "cg-clear-log-btn")` 后 `logArea.children.length === 0`。
-2. **真实冲突链路 + 课程卡片用户输入 + `grab.status()` 全面板零自污染与 6 级徽章诊断保留**：
+2. **真实冲突链路 + 课程卡片长短敏感词 + `grab.status()` 全面板零自污染与 6 级徽章优先级**：
    - 调用 `mountTeachingClassRow({ courseCode: "23306047", className: "计算机控制-0001" })` 挂载教学班表格，并挂载临时宿主冲突节点（文本 `"所选教学班的上课时间与其他教学班有冲突"`）。
-   - 添加第 1 门课 `"23306047"`（附过滤词 `"时间有冲突"`）与第 2 门课 `"时间冲突专题 & <测试>"`（优先级 2），启动 `window.grab.start()`：
-     - `await advanceTime(600)`：断言 `selectBtn.clicked === true`（选课点击真实执行），`t=500ms` 命中宿主冲突写入 `state.conflicted` 并输出内部冲突日志；此时调用 `window.grab.status()` 输出脱敏冲突统计；随后从 DOM 移除临时宿主冲突节点。
-     - `await advanceTime(600)`（至 `t=1200ms`）：第 2 轮轮询发现 `"23306047"` 全部教学班冲突将其移出 `activeCourses`，断言 `mustGet(document, "cg-course-state-0").textContent === "排课受阻"`（即使随后停机也保留该诊断徽章，而未冲突的第 2 门课在手动 `window.grab.stop()` 后徽章恢复为 `"待启动"`）。
-     - 断言 `#cg-log-area` 含脱敏后的 `"时间\u200B冲突教学班: 1个"`，且遍历 `document.querySelectorAll("*")` 全部节点（含卡片课程名、过滤词、日志、徽章与 `document.body`），零节点命中 `"时间冲突"` / `"时间有冲突"` / `"上课时间与其他教学班有冲突"`；`#courseGrabberUI` 内全部 `<button>` 零节点包含 `"确定"` / `"确认"` / `"提交"` / `"OK"` / `"取消"` / `"关闭"` / `"选课"` / `"退选"`。
+   - 添加第 1 门课 `"23306047"`（**不配过滤器**，确保真实进入选课点击）与第 2 门课 `"时间冲突专题 & <测试>"`（在 `#cg-time-filter` 填入 `"时间有冲突,上课时间与其他教学班有冲突"`，无对应教学班），并调用 `window.log("上课时间与其他教学班有冲突", "warning")` 验证长句日志脱敏，启动 `window.grab.start()`：
+     - `await advanceTime(600)`：断言 `selectBtn.clicked === true`，`t=500ms` 命中宿主冲突写入 `state.conflicted`；调用 `window.grab.status()` 输出脱敏冲突统计；移除临时宿主冲突节点。
+     - `await advanceTime(1600)`（至 `t=2200ms`，跨越第 2 轮冲突移出与微任务/周期状态刷新）：断言 `mustGet(document, "cg-course-state-0").textContent === "排课受阻"`；调用 `window.grab.stop()` 后，第 1 门课仍保留 `"排课受阻"`，未冲突的第 2 门课复位为 `"待启动"`。
+     - 断言 `#cg-log-area` 含脱敏后的 `"时间冲\u200B突教学班: 1个"`，且遍历 `document.querySelectorAll("*")` 全部节点，零节点命中 `"时间冲突"` / `"时间有冲突"` / `"上课时间与其他教学班有冲突"` / `"所选教学班的上课时间与其他教学班有冲突"`；`#courseGrabberUI` 内全部 `<button>` 零节点包含 8 个宿主敏感按钮词。
 3. **控制台启停即时同步、运行期控制台增删卡片对齐与停机派生指标复位**：
    - 添加 `"C1"`、`"C2"` 后调用 `window.grab.start()`，立即断言 `startBtn.disabled === true`、`stopBtn.disabled === false`、`#cg-metric-active.textContent === "2"`、`#cg-course-state-0.textContent === "监控中"`。
    - 运行期调用 `window.grab.removeCourse("C1")`，断言列表立即重绘为 1 张卡片 `"C2"` 且 `#cg-course-state-0` 对应 `"C2"` 的 `"监控中"`。
    - 调用 `window.grab.stop()`，断言立即同步 `startBtn.disabled === false`、`stopBtn.disabled === true`、`#cg-metric-active.textContent === "0"`，且 `"C2"` 徽章由 `"监控中"` 复位为 `"待启动"`。
-4. **HTML 转义、无 `prompt` 行内编辑、每秒刷新不丢输入与整表外部篡改防写串/防错删**：
-   - 待机态添加 `"A_<数据结构>"`、`"B_23286514"`、`"C_23306050"` 三门课，断言 `#cg-course-list.innerHTML` 安全转义 `&lt;数据结构&gt;`。
+4. **HTML 转义、表单原值无零宽污染、每秒刷新不丢输入与外部篡改防写串/防错删**：
+   - 待机态添加 `"A_<数据结构>"`（附时间过滤 `"冲突测试"`）、`"B_23286514"`、`"C_23306050"` 三门课，断言 `#cg-course-list.innerHTML` 安全转义 `&lt;数据结构&gt;` 且可见过滤词已零宽脱敏；打开 `window.editCourseUI(0)` 仅修改优先级为 `5` 并保存，断言 `window.grab.config.getCourses()[0].timeFilter[0] === "冲突测试"`（逐字符保持原始值，绝未混入 `\u200B`）。
    - 调用 `window.editCourseUI(1)` 编辑 `"B_23286514"`，断言 `promptCalls === 0`，修改 `#cg-edit-priority-1` 与 `#cg-edit-time-1` 后执行 `await advanceTime(3000)` 触发 3 次状态刷新，断言未保存输入值不变；调用 `window.saveCourseEditUI(1)` 保存生效。
-   - **索引前移防写串**：再次打开 `window.editCourseUI(1)`，通过 `const next = window.grab.config.getCourses().slice(1); window.grab.config.setCourses(next);` 删除首课使原第 2 门课前移至索引 `0`（显式断言 `window.grab.config.getCourses().length === 2` 且 `[0].code === "B_23286514"`），随后调用 `window.saveCourseEditUI(1)`，断言过期保存被拒绝，`[1]`（`"C_23306050"`）配置未被污染。
-   - **编辑首课时外部删中间课防错删相邻课**：恢复 3 门课 `[A, B, C]`，打开 `window.editCourseUI(0)` 编辑 `A`（断言此时其余卡片按钮处于 `disabled` 状态），外部执行 `window.grab.config.setCourses([A, C])` 删除 `B`，断言调用 `window.removeCourseUI(1)` 被整表快照校验安全拦截并重绘列表，`C` 绝不会被错删。
-5. **换课全链路、重叠退选失败、`grab.debug()` 干扰与缺选课确认按钮下的有界单调收尾锁**：
-   - **(5a) 完整换课 + 缺选课确认按钮不死锁 + `grab.debug` 不误清**：挂载右侧已选替换课 `#right_23306047`（含 `"退选"` 按钮）+ 退选确认弹窗（含 `"你是否退选"` 与 `"确定"` 按钮 `dropConfirmBtn`）+ 目标课 `"23286514"`（配置 `replaceCode: "23306047"`）的 `mountTeachingClassRow`（故意不提供选课确认按钮，令核心 `state.selecting` 置 `true` 后永不复位）。`t=0` 启动抢课（断言 `dropBtn.clicked === true`），`t=100` 调用 `window.grab.stop()`；`await advanceTime(750)`（`t=850`，断言 `dropConfirmBtn.clicked === true`，移除退选弹窗以免干扰选课阶段）；`await advanceTime(3000)`（`t=3850`，断言 `selectBtn.clicked === true`，选课点击已触发并将保护锁顺延至 `t=8800`）；此时调用 `window.grab.debug("23286514")` 并推进至 `t=6000`（`await advanceTime(2150)`），断言面板**仍处于锁定状态**（`editCourseUI(0)` / `removeCourseUI(0)` 被拦截）；再推进 `await advanceTime(3100)` 至 `t=9100`（`> 8800`），断言尽管核心 `state.selecting` 仍为 `true`，有界冷却锁已**按时自动解除**（`#cg-add-course.disabled === false`），调用 `window.removeCourseUI(0)` 成功删除课程！
-   - **(5b) 跨轮重叠退选第二轮失败不提前清锁**：重新构造上述换课夹具，`t=0` 启动（第 1 轮点退选，锁至 `4200`）；推进至 `t=850` 点退选确认并从 DOM 移除 `#right_23306047`；推进至 `t=1050`（第 2 轮尝试退选因已移除立即失败输出 `"退选失败"`），在 `t=1100` 调用 `window.grab.stop()`：断言锁**未被第 2 轮失败清除**（`#cg-add-course.disabled === true` 且 `removeCourseUI(0)` 被拦截），第 1 轮仍在 `t=3800` 点选课顺延至 `8800`，并在 `t=9100` 正常解锁。
-   - **(5c) 定时等待期锁定**：设置未来定时开抢后断言 `isCourseMutationLocked()` 生效，撤回定时后立即解锁。
-6. **定时开抢倒计时归零后 `#cg-schedule-btn` 事件复位可重设**：
-   - 空教学班页面添加课程后设定 5 秒后开抢并点击 `mustGet(document, "cg-schedule-btn")`，断言按钮文案变为 `"⏰ 撤回"`；`await advanceTime(5500)` 自动触发开抢后调用 `window.grab.stop()`，填入新的未来时间再次点击 `#cg-schedule-btn`，断言成功重新进入倒计时（`#cg-timer-display.style.display === "block"`）。
+   - **静默索引前移防写串**：再次打开 `window.editCourseUI(1)`，通过不发日志的原地静默变更 `window.grab.config.getCourses().splice(0, 1)` 删除首课使原第 2 门课前移至索引 `0`，在下一次 1s 刷新前立即调用 `window.saveCourseEditUI(1)`，断言过期保存被快照校验拒绝，`[1]`（`"C_23306050"`）配置未被污染。
+   - **静默删中间课防错删相邻课 & `setCourses` 同步退出编辑**：恢复 3 门课 `[A, B, C]`，打开 `window.editCourseUI(0)` 编辑 `A`，通过静默变更 `window.grab.config.getCourses().splice(1, 1)` 删除 `B`，在刷新前立即调用 `window.removeCourseUI(1)`，断言被整表快照校验安全拦截并重绘列表，`C` 绝不会被错删；再重新打开 `window.editCourseUI(0)` 后调用 `window.grab.config.setCourses([A])`，断言里程碑钩子立即同步退出编辑态并重绘列表为 1 张卡片。
+5. **换课全链路、重叠退选失败、`grab.debug()` 干扰与缺选课确认按钮下的分段单调有界收尾锁**：
+   - **(5a) 完整换课 + 缺选课确认按钮不死锁 + `grab.debug` 不误清**：使用 `mountSelectedCourseRow({ courseCode: "23306047" })` 与 `mountTeachingClassRow({ courseCode: "23286514" })`（故意不提供选课确认按钮），添加目标课 `"23286514"`（`replaceCode: "23306047"`）。`t=0` 启动抢课（断言 `dropBtn.clicked === true`），`t=100` 调用 `window.grab.stop()`；`await advanceTime(750)`（`t=850`，断言 `dropConfirmBtn.clicked === true`，移除退选弹窗）；`await advanceTime(3000)`（`t=3850`，断言 `selectBtn.clicked === true`，分段续期顺延至 `t=8800`）；调用 `window.grab.debug("23286514")` 并推进至 `t=6000`，断言仍锁定；再推进至 `t=9100`，断言按时自动解锁（`#cg-add-course.disabled === false`），调用 `window.removeCourseUI(0)` 成功删除。
+   - **(5b) 跨轮重叠退选第二轮失败不提前清锁**：使用 `mountSelectedCourseRow` 构造换课夹具，`t=0` 启动，`t=850` 点退选确认并移除 `#right_23306047`，`t=1050` 第 2 轮退选失败，`t=1100` 调用 `window.grab.stop()`：断言锁未被第 2 轮失败清除，第 1 轮仍在 `t=3800` 点选课续期并在 `t=9100` 正常解锁。
+   - **(5c) 定时等待期可观测锁定**：设置未来定时开抢后，通过可观测行为断言 `mustGet(document, "cg-add-course").disabled === true` 且调用 `window.removeCourseUI(0)` 被拦截（课程数仍为 1）；点击撤回定时后立即恢复 `disabled === false`。
+6. **定时开抢倒计时归零后 `#cg-schedule-btn` 事件复位可重设（本地时区无关构造）**：
+   - 使用基于 `new FakeDate(targetMs)` 本地时间字段（`getFullYear`/`getMonth`/`getDate`/`getHours`/`getMinutes`/`getSeconds` 补零拼接 `YYYY-MM-DDTHH:mm:ss`）构造 `#cg-schedule-time.value`（确保任意时区机器下 `new Date(val) - now === 5000ms`），点击 `mustGet(document, "cg-schedule-btn")` 断言文案变为 `"⏰ 撤回"`；`await advanceTime(5500)` 自动触发开抢后调用 `window.grab.stop()`，再次填入新的本地时间（`now + 8000ms`）点击 `#cg-schedule-btn`，断言成功重新进入倒计时（`#cg-timer-display.style.display === "block"`）。
 
 - [ ] **Step 2: 运行测试套件，确认旧 12 项全绿、新 6 项全部以 `AssertionError` 失败**
 
@@ -101,17 +101,19 @@ Expected: 既有 12 项测试全部 PASS；新增 6 项测试全部以 `Assertio
 
 - [ ] **Step 2: 在 `// ========== UI界面 ==========` 区域实现全面板脱敏、单调有界收尾锁、`interceptLogs` 归一与滑窗日志引擎**
 
-1. `escapeHtml(value)`、`sanitizeUITextForHostDOM(text)`（将 `"时间有冲突"` → `"时间\u200B有冲突"`、`"时间冲突"` → `"时间\u200B冲突"`）与 `safeUIHtml(value) = escapeHtml(sanitizeUITextForHostDOM(value))`。
-2. 单调有界在途冷却锁：
+1. `escapeHtml(value)`、`sanitizeUITextForHostDOM(text)`（统一将 `/冲突/g` 替换为 `"冲\u200B突"`，一次覆盖全部 4 条短词与长句检测提示）与 `safeUIHtml(value) = escapeHtml(sanitizeUITextForHostDOM(value))`（用于可见文本；行内编辑 `<input>` 的 `value` 仅用 `escapeHtml(rawVal)`，绝不向业务配置混入 `\u200B`）。
+2. 分段单调有界在途冷却锁：
    ```javascript
    let uiMutationCooldownUntil = 0;
    function isCourseMutationLocked() {
      return Boolean(isRunning || isScheduled || Date.now() < uiMutationCooldownUntil);
    }
    ```
-   在 `uiLogHook(type, message, courseCode)` 入口：
-   - 若 `type === "warning" && String(message).startsWith("🔄 检测到需要替换课程 ")`：`uiMutationCooldownUntil = Math.max(uiMutationCooldownUntil, Date.now() + 4200);`
-   - 若 `type === "info" && message === "找到选课元素，正在点击..."`：`uiMutationCooldownUntil = Math.max(uiMutationCooldownUntil, Date.now() + 5000);`
+   在 `uiLogHook(type, message, courseCode)` 入口按各阶段日志单调续期：
+   - 换课退选起点（`"🔄 检测到需要替换课程 "`）或点击退选（`"找到退选按钮，正在点击..."`）：`Math.max(uiMutationCooldownUntil, Date.now() + 4200)`；
+   - 点击退选确认（`"正在点击确定按钮..."`）或退选成功（`"✅ 退选成功，立即选择新课程"`）：`Math.max(uiMutationCooldownUntil, Date.now() + 4000)`；
+   - 选课点击起点（`"找到选课元素，正在点击..."`）或点击选课确认（`"已点击确认按钮"`）：`Math.max(uiMutationCooldownUntil, Date.now() + 5000)`；
+   - 当捕获 `"🛑 所有教学班都存在时间冲突"` 时，追加 `Promise.resolve().then(updateStatusDisplay)` 微任务补同步（等待紧随其后的 `activeCourses.delete` 执行后刷新徽章）。
 3. 滑窗按签名折叠日志引擎与 `interceptLogs()` 归一：
    - `interceptLogs()` 绑定 `uiLogHook` 并令 `window.log = log;`（纯别名，无二次 `addUILog`）。
    - 过滤 `/^第 \d+ 次尝试抢课(?:\s|$)/` 心跳行，以及以 `"🔍 过滤器检查 -"` 或 `"   "`（三空格缩进过滤子行）开头的冗余行；其余日志经 `addUILog` 走 `sanitizeUITextForHostDOM()`、里程碑分代 `uiLogEpoch` 与同代最近 30 条 `(type, safeMessage)` 签名就地折叠（`×N`）；当命中启停/定时/控制台课程变更里程碑时立即同步调用 `updateStatusDisplay()`。
@@ -121,8 +123,8 @@ Expected: 既有 12 项测试全部 PASS；新增 6 项测试全部以 `Assertio
 1. **CSS 与布局（`createUI`）**：
    - `#courseGrabberUI` 保留全部既有 CSS 变量与必需 ID，新增 `color-scheme: dark;`、`font-variant-numeric: tabular-nums;` 与宿主 Bootstrap 3 隔离规则；头部含 `#cg-minimized-text` 胶囊摘要；状态区含 `#cg-status-text` 与 `#cg-metric-attempts`、`#cg-metric-active`、`#cg-metric-selected`；添加区采用双列微标签网格 + `<details class="cg-advanced-details" id="cg-advanced-filters">` + `#cg-add-course`（`+ 添加课程`）；列表区每张卡片含 `#cg-course-state-${index}`；定时区 `#cg-schedule-time` 带 `step="1"`，`#cg-schedule-btn` 文案为 `⏰ 设定` / `⏰ 撤回`；日志区带 `#cg-clear-log-btn`（`🧹 清空`）；底部固定 `.cg-footer` 放置 `#cg-start-btn`、`#cg-stop-btn`、`#cg-status-btn`、`#cg-debug-btn`。所有面板文本均确保经 `safeUIHtml` / `sanitizeUITextForHostDOM` 处理且按钮不含 8 个宿主敏感词。
 2. **6 级徽章、全表快照校验行内编辑与定时复位**：
-   - `getCourseBadgeInfo(course)` 按设计 §2.2 规定的 6 级严格顺序返回 `已选上` > `排课受阻` > `失败停用` > `抢课中`（仅 `isRunning`） > `监控中`（仅 `isRunning`） > `待启动`。
-   - `updateCourseList()` 使用 `safeUIHtml(...)` 渲染所有课程名、过滤词与替换课程号，更新 `lastRenderedCoursesSig = serializeCourseList(TARGET_COURSES)`；当 `editingCourseIndex !== null` 时，被编辑卡片渲染行内编辑框（`💾 保存` / `↩ 返回`），其余所有非编辑卡片的编辑/删除按钮均设为 `disabled`。
+   - `getCourseBadgeInfo(course)` 按设计 §2.2 规定的 6 级严格顺序返回 `已选上` > `失败停用` > `排课受阻` > `抢课中`（仅 `isRunning`） > `监控中`（仅 `isRunning`） > `待启动`。
+   - `updateCourseList()` 可见文本使用 `safeUIHtml(...)`，行内编辑 `<input>` 的 `value` 使用原始值 `escapeHtml(...)`（零 `\u200B`），更新 `lastRenderedCoursesSig = serializeCourseList(TARGET_COURSES)`；当 `editingCourseIndex !== null` 时，其余所有非编辑卡片的编辑/删除按钮均设为 `disabled`。
    - `window.editCourseUI(index)`、`window.saveCourseEditUI(index)`、`window.removeCourseUI(index)`：
      - 先检查 `isCourseMutationLocked()`；
      - `editCourseUI(index)` 与 `removeCourseUI(index)` 校验 `serializeCourseList(TARGET_COURSES) === lastRenderedCoursesSig`（若不一致则立即重绘列表并拒绝按过期索引操作）；打开编辑时保存 `editingTargetRef`、`editingBaseSig` 与 `editingListBaseSig`；

@@ -23,8 +23,9 @@
    - **唯一允许的非 UI 区最小例外（共 2 处）**：
      1. 在 `log()`（`courseGrabber.js:344-372`）末尾追加包裹在 `try/catch` 内的可选回调 `if (typeof uiLogHook === "function") uiLogHook(type, message, courseCode);`，不改变任何控制台输出与返回值。
      2. 在 `attemptGrabSingleCourse()` 换课分支（`courseGrabber.js:1712-1716`、`1726-1727`、`1735-1736`）仅移除紧跟在 `log()` 后方的 3 处重复手工 `addUILog && addUILog(...)` 语句，避免 `uiLogHook` 生效后同一事件在面板打印两次；其余逻辑一字不改。`startGrabbing` 内部原有的 `needsFiltering` IIFE 保持原样不动。
-2. **宿主全页 DOM 扫描防自污染红线（全面板渲染统一脱敏）**：
-   - 核心函数 `checkTimeConflictWarning()`（`courseGrabber.js:1005-1024`）会遍历 `document.querySelectorAll("*")` 的 `textContent` 查找 `"所选教学班的上课时间与其他教学班有冲突"`、`"上课时间与其他教学班有冲突"`、`"时间冲突"`、`"时间有冲突"`。因此，**写入 `#courseGrabberUI` 任意节点的文本（包含运行日志、状态/最小化文案、课程卡片展示的课程名/过滤词/替换课程号、行内编辑标题及所有静态说明文案）必须统一经过 `sanitizeUITextForHostDOM()` 脱敏**（将 `"时间有冲突"` 替换为 `"时间\u200B有冲突"`、`"时间冲突"` 替换为 `"时间\u200B冲突"`，由于前两个长句均包含 `"时间有冲突"` 子串，此替换同时打断全部 4 个检测词；HTML 模板插值统一封装为 `safeUIHtml(v) = escapeHtml(sanitizeUITextForHostDOM(v))`，冲突状态徽章文案采用 `"排课受阻"`），从根源上杜绝用户输入含 `"时间冲突"` 的课程名/过滤词或 `grab.status()` / 冲突日志触发 `checkTimeConflictWarning()` 误判，同时保持浏览器 DevTools 控制台原始日志一字不变。
+2. **宿主全页 DOM 扫描防自污染红线（可见文本统一 `/冲突/g` 零宽脱敏，表单 `.value` 保持原始业务值）**：
+   - 核心函数 `checkTimeConflictWarning()`（`courseGrabber.js:1005-1024`）会遍历 `document.querySelectorAll("*")` 的 `textContent` 查找 `"所选教学班的上课时间与其他教学班有冲突"`、`"上课时间与其他教学班有冲突"`、`"时间冲突"`、`"时间有冲突"`。由于全部 4 个检测词均包含 `"冲突"` 二字，**`sanitizeUITextForHostDOM(text)` 统一执行 `String(text == null ? "" : text).replace(/冲突/g, "冲\u200B突")`**，一条规则即可 100% 打断全部短词与长句；所有写入 `#courseGrabberUI` 的**可见/可检索文本节点**（运行日志、状态/最小化文案、课程卡片展示文本、行内编辑标题及说明文案）均通过 `safeUIHtml(v) = escapeHtml(sanitizeUITextForHostDOM(v))` 或 `sanitizeUITextForHostDOM(v)` 渲染，冲突徽章文案采用 `"排课受阻"`。
+   - **表单输入值防业务污染边界**：行内编辑器的 `<input>` 控件（`textContent` 恒为空，不参与宿主 `textContent` 扫描）通过 `escapeHtml(rawVal)`（或挂载后直接赋 `.value = rawVal`）回填原始未加零宽字符的业务配置值，确保用户保存编辑时绝不会将 `\u200B` 混入 `timeFilter` / `teacherFilter` / `replaceCode` 导致核心 `includes()` 匹配失效。
    - 核心函数 `selectTeachingClass()` / `dropCourse()`（`courseGrabber.js:1207`、`1374`、`1396`、`1421`）会扫描 `document.querySelectorAll('button, input[type="button"], a')` 的 `textContent` 匹配 `"确定"`、`"确认"`、`"提交"`、`"OK"`、`"取消"`、`"关闭"`、`"选课"`、`"退选"`。因此，`#courseGrabberUI` 内所有 `<button>` / `<a>` 的 `textContent` **严禁包含上述 8 个词**（统一使用 `"⏰ 设定"` / `"⏰ 撤回"`、`"💾 保存"` / `"↩ 返回"`、`"🧹 清空"`、`"🚀 开始抢课"`、`"⏹️ 停止"`、`"−"` / `"□"` / `"×"`）。面板内部不使用 `<table>` / `<tr>` 标签。
 3. **既有 DOM 合约、公开 API 与旧轻量 VM 桩 100% 兼容**：
    - 保留 `#courseGrabberUI`、`.cg-header` 及全部既有元素 ID（`cg-close-btn`、`cg-minimize-btn`、`cg-status-display`、`cg-status-text`、`cg-course-code`、`cg-course-priority`、`cg-time-filter`、`cg-teacher-filter`、`cg-replace-code`、`cg-add-course`、`cg-course-list`、`cg-schedule-time`、`cg-schedule-btn`、`cg-timer-display`、`cg-start-btn`、`cg-stop-btn`、`cg-status-btn`、`cg-debug-btn`、`cg-log-area`）。
@@ -59,21 +60,21 @@
    - 统一同步按钮禁用态：`#cg-start-btn.disabled = Boolean(isRunning || isScheduled)`、`#cg-stop-btn.disabled = !isRunning`、`#cg-add-course.disabled = isCourseMutationLocked()`。
    - **即时同步 + 周期兜底**：除 1 秒 `setInterval(updateStatusDisplay, 1000)` 兜底外，当 `uiLogHook` 捕获到启停或定时里程碑日志（如 `🚀 开始监控`、`⏹️ 抢课脚本已停止`、`已达到最大尝试次数`、`所有课程已完成`、`⏰ 定时`、`已添加课程`、`已从监控列表中移除课程`、`已更新课程配置`）时**同步立即触发 `updateStatusDisplay()`**，使控制台调用 `window.grab.start()` / `window.grab.stop()` / `window.grab.addCourse()` / `window.grab.removeCourse()` 后面板按钮与指标零延迟刷新。
 2. **课程卡片安全渲染、有界单调在途收尾锁、明确徽章优先级与全表一致性行内编辑**：
-   - **HTML 转义与宿主脱敏合一**：所有卡片与行内编辑渲染插值统一使用 `safeUIHtml(v) = escapeHtml(sanitizeUITextForHostDOM(v))`。
-   - **单调有界在途选退课收尾冷却锁（`uiMutationCooldownUntil`）**：
-     - 核心 `stopGrabbing()` 仅清理轮询与刷新定时器，无法撤销已触发的异步回调：换课退选链路（`dropCourse` `800ms + 1500ms` + 退选成功后 `1500ms` 延迟调用 `selectTeachingClass`，合计约 `3.8s`，且退选期间 `state.selecting` 为 `false`，可能跨轮重叠触发）以及选课点击确认链路（`500ms + 1000ms + 3000ms`，合计 `4.5s`；且当页面不存在匹配确认按钮时核心 `state.selecting` 永远不会复位为 `false`）。
-     - 为避免”按单课程提前清除被重叠退选失败或 `grab.debug()` 日志误解锁”以及”依赖 `state.selecting` 在缺确认按钮时永久死锁”，UI 层采用**纯单调有界时间戳** `let uiMutationCooldownUntil = 0;`：
-       1. 当 `uiLogHook` 捕获到换课退选起点（`type === "warning"` 且 `message.startsWith("🔄 检测到需要替换课程 ")`）时：`uiMutationCooldownUntil = Math.max(uiMutationCooldownUntil, Date.now() + 4200)`（覆盖至 `3.8s` 后的 `selectTeachingClass` 入口；若退选成功进入选课，则由下一条自动续期；若中途退选失败，最多 `4.2s` 自动解锁）。
-       2. 当 `uiLogHook` 捕获到选课点击起点（`type === "info"` 且 `message === "找到选课元素，正在点击..."`）时：`uiMutationCooldownUntil = Math.max(uiMutationCooldownUntil, Date.now() + 5000)`（完整覆盖换课链后续 `3.8s + 5.0s = 8.8s` 或普通选课 `4.5s` 确认周期）。
-       3. **不做任何提前删除，也不在停机后读取无上界的 `state.selecting`**，直接定义 `isCourseMutationLocked() = Boolean(isRunning || isScheduled || Date.now() < uiMutationCooldownUntil)`。任何重叠退选失败或 `grab.debug()` 调用均无法缩短已登记的保护期，任何缺失确认按钮的异常页面也严格在点击后 `5.0s`（换课全链最长约 `8.8s`）自动解锁，绝不死锁。
-     - 锁定期间禁用并拦截面板的添加、行内编辑与删除操作（运行/定时态提示先停止抢课或撤回定时；停机收尾冷却态提示「仍有在途选退课操作正在收尾，请稍候（最长约 9 秒）再修改课程」）。
+   - **HTML 转义、可见文本脱敏与表单原值分离**：卡片展示的可见文本统一使用 `safeUIHtml(v) = escapeHtml(sanitizeUITextForHostDOM(v))`；行内编辑 `<input>` 的初始值仅使用 `escapeHtml(rawVal)`（不含 `\u200B`），防止保存时污染业务过滤词。
+   - **分段单调有界在途选退课收尾冷却锁（`uiMutationCooldownUntil`）**：
+     - 核心 `stopGrabbing()` 仅清理轮询与刷新定时器，无法撤销已触发的多级 `setTimeout` / `Promise` 回调。为兼顾防重叠误清、防缺确认按钮死锁以及主线程轻微抖动下的续期覆盖，UI 层维护单调有界时间戳 `let uiMutationCooldownUntil = 0;`，按各阶段日志分段续期：
+       1. 换课退选起点（`"🔄 检测到需要替换课程 "`）与点击退选（`"找到退选按钮，正在点击..."`）：`Math.max(uiMutationCooldownUntil, Date.now() + 4200)`；
+       2. 点击退选确认（`"正在点击确定按钮..."`）与退选成功（`"✅ 退选成功，立即选择新课程"`）：`Math.max(uiMutationCooldownUntil, Date.now() + 4000)`；
+       3. 选课点击起点（`"找到选课元素，正在点击..."`）与点击选课确认（`"已点击确认按钮"`）：`Math.max(uiMutationCooldownUntil, Date.now() + 5000)`。
+       4. 不做任何提前删除，也不在停机后读取无上界的 `state.selecting`，定义 `isCourseMutationLocked() = Boolean(isRunning || isScheduled || Date.now() < uiMutationCooldownUntil)`。该机制在常规浏览器调度下可覆盖退选至选课确认的收尾窗口且严格有界不死锁（极端主线程长时间冻结超出单阶段预算时不作底层定时器取消承诺）。
+     - 锁定期间禁用并拦截面板的添加、行内编辑与删除操作（运行/定时态提示先停止抢课或撤回定时；停机收尾冷却态提示「仍有在途选退课操作正在收尾，请稍候再修改课程」）。
    - **确定性 6 级卡片状态徽章派生规则（`getCourseBadgeInfo(course)`）**：
      按以下严格优先级顺序计算每张卡片的 `#cg-course-state-${index}` 徽章：
      1. `selectedCourses.has(code) || state?.success` → **`已选上`**（绿色，停机后保留上次成功结果，下次 `grab.start()` 时由核心自动清空）；
-     2. `state && !activeCourses.has(code) && state.conflicted.size > 0` → **`排课受阻`**（红色，仅当核心因该课全部教学班冲突将其移出 `activeCourses` 时命中，自动停机后仍保留该诊断结论）；
-     3. `state && !activeCourses.has(code) && state.failed >= MAX_FAILED_ATTEMPTS` → **`失败停用`**（红色，连续失败达上限被核心移出 `activeCourses` 的诊断结论，停机后保留）；
-     4. `isRunning && state?.selecting` → **`抢课中`**（琥珀色，仅运行期生效，手动停机后自动复位，不受缺确认按钮残留 `selecting=true` 影响）；
-     5. `isRunning && activeCourses.has(code)` → **`监控中`**（青绿色，仅运行期生效，手动停机后即使 `activeCourses` 保留原集合也立即复位为 `待启动`）；
+     2. `state && !activeCourses.has(code) && state.failed >= MAX_FAILED_ATTEMPTS` → **`失败停用`**（红色，优先于部分冲突判定，准确反映连续失败达上限被移出活跃列表的停用原因）；
+     3. `state && !activeCourses.has(code) && state.conflicted.size > 0` → **`排课受阻`**（红色，全部教学班冲突被移出 `activeCourses` 的诊断结论，捕获 `"🛑 所有教学班都存在时间冲突"` 日志后通过微任务补做一次 `updateStatusDisplay()` 确保 `activeCourses.delete` 后即时反映）；
+     4. `isRunning && state?.selecting` → **`抢课中`**（琥珀色，仅运行期生效，手动停机后自动复位）；
+     5. `isRunning && activeCourses.has(code)` → **`监控中`**（青绿色，仅运行期生效，手动停机后立即复位为 `待启动`）；
      6. 其余情况 → **`待启动`**（默认中性徽章）。
    - **全表快照一致性校验的行内编辑与防错删保护**：
      - 待机无锁态下调用 `window.editCourseUI(index)` 展开卡片行内编辑面板（支持一次修改优先级、时间过滤、教师过滤、替换课程，提供 `💾 保存` / `↩ 返回` 按钮，不调用 `prompt()`），同时记录被编辑课程对象引用 `editingTargetRef = course`、单课快照 `editingBaseSig = serializeCourse(course)` 以及**整表快照 `editingListBaseSig = serializeCourseList(TARGET_COURSES)`**；编辑展开期间其余非编辑卡片的编辑/删除按钮全部置 `disabled = true`。
