@@ -2595,6 +2595,83 @@
     return { text: "待启动", className: "cg-badge" };
   }
 
+  function isNodeInsideUI(ui, el) {
+    if (!ui || !el) return false;
+    if (typeof ui.contains === "function") {
+      return ui.contains(el);
+    }
+    if ("parentElement" in el || "parentNode" in el) {
+      let cur = el;
+      while (cur) {
+        if (cur === ui) return true;
+        cur = cur.parentElement || cur.parentNode || null;
+      }
+      return false;
+    }
+    return true;
+  }
+
+  function isCorePanelDOMIntact(ui) {
+    if (!ui || ui._cgInstanceId !== currentInstanceId) return false;
+    if (
+      document.body &&
+      ("parentElement" in ui || typeof document.body.contains === "function") &&
+      !isNodeInsideUI(document.body, ui)
+    ) {
+      return false;
+    }
+    if (!document.getElementById("courseGrabberUIStyle")) {
+      return false;
+    }
+    const coreIds = [
+      "cg-close-btn",
+      "cg-minimize-btn",
+      "cg-status-text",
+      "cg-course-code",
+      "cg-course-priority",
+      "cg-add-course",
+      "cg-course-list",
+      "cg-schedule-time",
+      "cg-schedule-btn",
+      "cg-timer-display",
+      "cg-log-area",
+      "cg-start-btn",
+      "cg-stop-btn",
+    ];
+    for (let i = 0; i < coreIds.length; i++) {
+      const el = document.getElementById(coreIds[i]);
+      if (!isNodeInsideUI(ui, el)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function isInlineEditorDOMIntact(ui) {
+    if (editingCourseIndex === null) return true;
+    if (!ui || ui._cgInstanceId !== currentInstanceId) return false;
+    const editorIds = [
+      `cg-inline-editor-${editingCourseIndex}`,
+      `cg-edit-priority-${editingCourseIndex}`,
+      `cg-edit-replace-${editingCourseIndex}`,
+      `cg-edit-time-${editingCourseIndex}`,
+      `cg-edit-teacher-${editingCourseIndex}`,
+      `cg-save-edit-${editingCourseIndex}`,
+      `cg-cancel-edit-${editingCourseIndex}`,
+    ];
+    for (let i = 0; i < editorIds.length; i++) {
+      const el = document.getElementById(editorIds[i]);
+      if (!isNodeInsideUI(ui, el)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  function isPanelDOMIntact(ui) {
+    return isCorePanelDOMIntact(ui) && isInlineEditorDOMIntact(ui);
+  }
+
   // 创建UI控制面板
   function createUI() {
     if (!isCurrentInstanceActive()) {
@@ -2603,10 +2680,10 @@
 
     const existingUi = document.getElementById("courseGrabberUI");
     if (existingUi) {
-      if (existingUi._cgInstanceId === currentInstanceId) {
+      if (isPanelDOMIntact(existingUi)) {
         return;
       }
-      // 检测到重复粘贴的新脚本实例：移除旧实例遗留的面板与样式并重新挂载绑定
+      // 检测到重复粘贴的新脚本实例或同实例受损节点：移除旧面板并重新挂载完整节点与绑定
       if (
         existingUi.parentElement &&
         typeof existingUi.parentElement.removeChild === "function"
@@ -4078,6 +4155,9 @@
 
   // 删除课程（UI调用）
   window.removeCourseUI = (index) => {
+    if (!isCurrentInstanceActive()) {
+      return false;
+    }
     if (!guardCourseMutation("删除课程")) {
       return false;
     }
@@ -4086,6 +4166,9 @@
     }
     if (editingCourseIndex !== null && editingCourseIndex !== index) {
       addUILog("warning", "请先保存或返回当前正在编辑的课程", true);
+      return false;
+    }
+    if (!Number.isInteger(index) || index < 0) {
       return false;
     }
 
@@ -4109,23 +4192,37 @@
 
   // 保存行内课程编辑（UI调用）
   window.saveCourseEditUI = (index) => {
+    if (!isCurrentInstanceActive()) {
+      return false;
+    }
     if (!guardCourseMutation("保存课程修改")) {
       return false;
     }
+    if (editingCourseIndex === null) {
+      addUILog("warning", "当前没有正在编辑的课程", true);
+      return false;
+    }
     const currentListSig = serializeCourseList(TARGET_COURSES);
-    if (
-      editingCourseIndex === null ||
-      editingCourseIndex !== index ||
+    const snapshotChanged =
       currentListSig !== editingListBaseSig ||
-      TARGET_COURSES[index] !== editingTargetRef ||
-      serializeCourse(editingTargetRef) !== editingBaseSig
-    ) {
+      TARGET_COURSES[editingCourseIndex] !== editingTargetRef ||
+      serializeCourse(editingTargetRef) !== editingBaseSig;
+    if (snapshotChanged) {
       resetInlineEditor();
       updateCourseList();
       updateStatusDisplay();
       addUILog(
         "warning",
         "课程列表已被外部修改，已拒绝过期保存以防止覆盖其他课程",
+        true,
+      );
+      return false;
+    }
+    if (!Number.isInteger(index) || editingCourseIndex !== index) {
+      syncEditingDraftFromInputs();
+      addUILog(
+        "warning",
+        "保存目标与当前正在编辑的课程不一致，已保留当前未保存草稿",
         true,
       );
       return false;
@@ -4138,8 +4235,8 @@
     const tInput = document.getElementById(`cg-edit-time-${index}`);
     const mInput = document.getElementById(`cg-edit-teacher-${index}`);
     if (
-      !uiRoot ||
-      uiRoot._cgInstanceId !== currentInstanceId ||
+      !isCorePanelDOMIntact(uiRoot) ||
+      !isInlineEditorDOMIntact(uiRoot) ||
       !pInput ||
       !rInput ||
       !tInput ||
@@ -4147,7 +4244,7 @@
     ) {
       syncEditingDraftFromInputs();
       log(
-        "⚠️ 编辑面板当前未挂载，请先调用 showGrabberUI() 恢复面板后再保存",
+        "⚠️ 编辑表单节点不完整或未挂载，请先调用 showGrabberUI() 恢复面板后再保存",
         "warning",
       );
       return false;
@@ -4215,22 +4312,26 @@
   };
 
   window.cancelCourseEditUI = () => {
+    if (!isCurrentInstanceActive()) {
+      return false;
+    }
     resetInlineEditor();
     updateCourseList();
     updateStatusDisplay();
+    return true;
   };
 
   // 编辑课程配置（UI调用：优先展开面板行内编辑，零阻塞 prompt）
   window.editCourseUI = (index) => {
+    if (!isCurrentInstanceActive()) {
+      return false;
+    }
     if (!guardCourseMutation("编辑课程")) {
       return false;
     }
     if (!verifyListConsistencyBeforeAction()) {
       return false;
     }
-
-    const course = TARGET_COURSES[index];
-    if (!course) return false;
 
     if (editingCourseIndex !== null) {
       syncEditingDraftFromInputs();
@@ -4244,6 +4345,10 @@
       }
       return false;
     }
+
+    if (!Number.isInteger(index) || index < 0) return false;
+    const course = TARGET_COURSES[index];
+    if (!course) return false;
 
     const listEl = document.getElementById("cg-course-list");
     if (listEl) {
@@ -4450,6 +4555,12 @@
         if (scheduleBtn) {
           scheduleBtn.disabled = isScheduled ? false : Boolean(isRunning);
         }
+        return;
+      }
+      const liveUi = document.getElementById("courseGrabberUI");
+      if (isCorePanelDOMIntact(liveUi) && !isInlineEditorDOMIntact(liveUi)) {
+        syncEditingDraftFromInputs();
+        updateCourseList();
         return;
       }
       if (currentGlobalSig !== lastRenderedGlobalSig) {
@@ -4668,6 +4779,27 @@
     };
   }
 
+  function wrapInstanceMethod(obj, key, fallbackReturn, guardFn) {
+    if (!obj || typeof obj[key] !== "function") return;
+    const rawFn = obj[key]._cgRawFn || obj[key]._cgRawStart || obj[key];
+    if (obj[key]._cgGuardInstanceId === currentInstanceId) return;
+    const wrapped = function (...args) {
+      if (!isCurrentInstanceActive()) {
+        console.warn(
+          `[抢课脚本] 该 grab.${key} 引用属于已被替换的旧脚本实例，操作已忽略`,
+        );
+        return fallbackReturn;
+      }
+      if (typeof guardFn === "function" && guardFn() === false) {
+        return fallbackReturn;
+      }
+      return rawFn.apply(this, args);
+    };
+    wrapped._cgRawFn = rawFn;
+    wrapped._cgGuardInstanceId = currentInstanceId;
+    obj[key] = wrapped;
+  }
+
   function interceptLogs() {
     if (!isCurrentInstanceActive()) {
       return;
@@ -4676,30 +4808,30 @@
     window.log = log;
 
     if (window.grab) {
-      const baseStart =
-        (window.grab.start && window.grab.start._cgRawStart) ||
-        window.grab.start;
-      if (
-        typeof baseStart === "function" &&
-        (!window.grab.start ||
-          window.grab.start._cgGuardInstanceId !== currentInstanceId)
-      ) {
-        const guardedStart = function (...args) {
-          if (editingCourseIndex !== null) {
-            log(
-              "⚠️ 当前有正在编辑但尚未保存的课程，请先保存或返回后再启动抢课",
-              "warning",
-            );
-            return false;
-          }
-          return baseStart.apply(this, args);
-        };
-        guardedStart._cgRawStart = baseStart;
-        guardedStart._cgGuardInstanceId = currentInstanceId;
-        window.grab.start = guardedStart;
+      wrapInstanceMethod(window.grab, "start", false, () => {
+        if (editingCourseIndex !== null) {
+          log(
+            "⚠️ 当前有正在编辑但尚未保存的课程，请先保存或返回后再启动抢课",
+            "warning",
+          );
+          return false;
+        }
+        return true;
+      });
+      wrapInstanceMethod(window.grab, "debug", []);
+      wrapInstanceMethod(window.grab, "addCourse", false);
+      wrapInstanceMethod(window.grab, "removeCourse", false);
+      if (window.grab.config) {
+        wrapInstanceMethod(window.grab.config, "setCourses", false);
       }
 
       window.grab.schedule = function (timeString) {
+        if (!isCurrentInstanceActive()) {
+          console.warn(
+            "[抢课脚本] 该 grab.schedule 引用属于已被替换的旧脚本实例，操作已忽略",
+          );
+          return false;
+        }
         const targetTime = new Date(timeString);
         if (isNaN(targetTime.getTime())) {
           log('❌ 时间格式错误！请使用如: "2025-12-19 14:00:00"', "error");
@@ -4707,11 +4839,28 @@
         }
         return setScheduledStart(targetTime) !== false;
       };
+
+      window.grab.cancelSchedule = function () {
+        if (!isCurrentInstanceActive()) {
+          if (schedulerIntervalId) {
+            clearInterval(schedulerIntervalId);
+            schedulerIntervalId = null;
+          }
+          scheduledTime = null;
+          isScheduled = false;
+          return false;
+        }
+        cancelScheduledStart();
+        return true;
+      };
     }
   }
 
   // 设置定时开抢
   function setScheduledStart(targetTime) {
+    if (!isCurrentInstanceActive()) {
+      return false;
+    }
     if (editingCourseIndex !== null) {
       log(
         "⚠️ 当前有正在编辑但尚未保存的课程，请先保存或返回后再设定定时开抢",
@@ -4851,14 +5000,34 @@
     createUI();
   }
 
-  // 提供手动显示UI的方法
+  // 提供手动显示UI的方法（含同实例局部受损节点的草稿自愈修复）
   window.showGrabberUI = () => {
-    if (!isCurrentInstanceActive()) return;
+    if (!isCurrentInstanceActive()) return false;
     const ui = document.getElementById("courseGrabberUI");
-    if (ui && ui._cgInstanceId === currentInstanceId) {
+    if (isCorePanelDOMIntact(ui)) {
       ui.style.display = "flex";
+      if (!isInlineEditorDOMIntact(ui)) {
+        syncEditingDraftFromInputs();
+        const currentListSig = serializeCourseList(TARGET_COURSES);
+        const snapshotIntact =
+          !isCourseMutationLocked() &&
+          currentListSig === editingListBaseSig &&
+          TARGET_COURSES[editingCourseIndex] === editingTargetRef &&
+          serializeCourse(editingTargetRef) === editingBaseSig;
+        if (!snapshotIntact) {
+          resetInlineEditor();
+          addUILog(
+            "warning",
+            "检测到课程配置已被外部修改，已关闭未保存的行内编辑草稿",
+            true,
+          );
+        }
+        updateCourseList();
+        updateStatusDisplay();
+      }
     } else {
       createUI();
     }
+    return true;
   };
 })();

@@ -1667,3 +1667,89 @@ test("离树直接保存拒绝误清空、同卡片重复编辑保留草稿、�
   );
   assert.deepEqual(Array.from(window.grab.config.getCourses()[0].teacherFilter), ["陈教授"]);
 });
+
+test("重贴脚本后旧启动/定时引用彻底失效、跨索引误保存不丢草稿、仅移除单个输入框或编辑区均可自愈恢复", async () => {
+  const {
+    window,
+    document,
+    advanceTime,
+    getNowMs,
+    reloadScript,
+    mountTeachingClassRow,
+    mountSelectedCourseRow,
+  } = createInteractiveHarness();
+
+  const { dropBtn } = mountSelectedCourseRow({ courseCode: "23306047" });
+  const { selectBtn } = mountTeachingClassRow({ courseCode: "23286514" });
+
+  // 1. 保存旧实例引用后重贴脚本，调用旧 grab.start / grab.schedule / grab.debug / UI 方法均不得触发旧实例幽灵轮询或退选
+  window.grab.config.setCourses([
+    { code: "23286514", priority: 1, replaceCode: "23306047" },
+  ]);
+  const oldGrab = window.grab;
+  const oldStart = window.grab.start;
+  const oldSchedule = window.grab.schedule;
+  const oldDebug = window.grab.debug;
+  const oldShow = window.showGrabberUI;
+  const oldSave = window.saveCourseEditUI;
+
+  reloadScript();
+
+  const futureStr = formatLocalDateTime(getNowMs() + 2000);
+  assert.equal(oldStart(), false, "已保存的旧 grab.start 引用在重贴后必须拒绝启动");
+  assert.equal(oldGrab.start(), false, "旧 grab.start() 必须拒绝启动");
+  assert.equal(oldSchedule(futureStr), false, "旧 grab.schedule() 必须拒绝设定定时");
+  assert.equal(Array.from(oldDebug()).length, 0, "旧 grab.debug() 不得再扫描或点击页面");
+  assert.equal(oldShow(), false);
+  assert.equal(oldSave(0), false);
+
+  await advanceTime(4000);
+  assert.equal(dropBtn.clicked, false, "旧实例被拒后绝不得点击退选按钮");
+  assert.equal(selectBtn.clicked, false, "旧实例被拒后绝不得点击选课按钮");
+  assert.equal(window.grab.status().status.isRunning, false);
+
+  // 2. 编辑第 0 门课时误用错误索引调用 saveCourseEditUI(1) / (-1) / ("0")：仅拒绝本次保存，不清除草稿亦不解除启动保护
+  window.grab.config.setCourses([
+    { code: "COURSE_0", priority: 1, replaceCode: "OLD_DROP_CODE" },
+    { code: "COURSE_1", priority: 2 },
+  ]);
+  assert.equal(window.editCourseUI(0), true);
+  mustGet(document, "cg-edit-replace-0").value = "";
+
+  assert.equal(window.saveCourseEditUI(1), false, "跨索引保存必须返回 false");
+  assert.equal(window.saveCourseEditUI(-1), false);
+  assert.equal(window.saveCourseEditUI("0"), false);
+  assert.ok(document.getElementById("cg-inline-editor-0"), "当前编辑器不得被错误索引保存关闭");
+  assert.equal(mustGet(document, "cg-edit-replace-0").value, "", "当前未保存草稿必须保留");
+  assert.equal(window.grab.start(), false, "启动保护必须继续生效");
+
+  // 3a. 保留 #courseGrabberUI 根节点，仅移除单个输入框 #cg-edit-replace-0：保存被拒后调用 showGrabberUI() 即可修复并保存
+  const singleInput = mustGet(document, "cg-edit-replace-0");
+  singleInput.parentElement.removeChild(singleInput);
+  assert.equal(document.getElementById("cg-edit-replace-0"), null);
+  assert.equal(window.saveCourseEditUI(0), false, "缺失单个输入框时保存必须拒绝");
+  assert.equal(window.showGrabberUI(), true);
+  assert.equal(
+    mustGet(document, "cg-edit-replace-0").value,
+    "",
+    "showGrabberUI() 局部修复后应完整恢复清空替换课号的草稿",
+  );
+  assert.equal(window.saveCourseEditUI(0), true);
+  assert.equal(window.grab.config.getCourses()[0].replaceCode, undefined);
+
+  // 3b. 整个 #cg-inline-editor-0 被移除但 #courseGrabberUI 仍在：周期巡检自动自愈恢复草稿与保存按钮，不会永久锁死面板
+  assert.equal(window.editCourseUI(0), true);
+  mustGet(document, "cg-edit-teacher-0").value = "周教授";
+  const editorBox = mustGet(document, "cg-inline-editor-0");
+  editorBox.parentElement.removeChild(editorBox);
+  assert.equal(document.getElementById("cg-inline-editor-0"), null);
+
+  await advanceTime(1000);
+  assert.ok(document.getElementById("cg-inline-editor-0"), "1s 巡检应自动修复缺失的行内编辑容器");
+  assert.equal(mustGet(document, "cg-edit-teacher-0").value, "周教授");
+  assert.equal(window.saveCourseEditUI(0), true);
+  assert.deepEqual(
+    Array.from(window.grab.config.getCourses()[0].teacherFilter),
+    ["周教授"],
+  );
+});
