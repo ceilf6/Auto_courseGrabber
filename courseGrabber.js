@@ -2327,8 +2327,11 @@
 
   // ========== UI界面 ==========
   const currentInstanceId = __CG_GLOBAL__[__CG_INSTANCE_KEY__];
+  const __CG_UI_COOLDOWN_KEY__ = "__AUTO_COURSE_GRABBER_UI_COOLDOWN_UNTIL__";
   let uiStatusIntervalId = null;
-  let uiMutationCooldownUntil = 0;
+  let uiMutationCooldownUntil = Number(
+    __CG_GLOBAL__[__CG_UI_COOLDOWN_KEY__] || 0,
+  );
   let uiLogEpoch = 0;
   let uiLogEntries = [];
   let lastRenderedCoursesSig = "";
@@ -2336,6 +2339,22 @@
   let editingTargetRef = null;
   let editingBaseSig = "";
   let editingListBaseSig = "";
+  let editingInitialReplaceText = "";
+  let editingInitialTimeText = "";
+  let editingInitialTeacherText = "";
+
+  function getEffectiveCooldownUntil() {
+    return Math.max(
+      uiMutationCooldownUntil,
+      Number(__CG_GLOBAL__[__CG_UI_COOLDOWN_KEY__] || 0),
+    );
+  }
+
+  function extendMutationCooldown(untilMs) {
+    const next = Math.max(getEffectiveCooldownUntil(), untilMs);
+    uiMutationCooldownUntil = next;
+    __CG_GLOBAL__[__CG_UI_COOLDOWN_KEY__] = next;
+  }
 
   function isCurrentInstanceActive() {
     return __CG_GLOBAL__[__CG_INSTANCE_KEY__] === currentInstanceId;
@@ -2387,7 +2406,7 @@
 
   function isCourseMutationLocked() {
     return Boolean(
-      isRunning || isScheduled || Date.now() < uiMutationCooldownUntil,
+      isRunning || isScheduled || Date.now() < getEffectiveCooldownUntil(),
     );
   }
 
@@ -2396,6 +2415,9 @@
     editingTargetRef = null;
     editingBaseSig = "";
     editingListBaseSig = "";
+    editingInitialReplaceText = "";
+    editingInitialTimeText = "";
+    editingInitialTeacherText = "";
   }
 
   function guardCourseMutation(actionText) {
@@ -2407,7 +2429,7 @@
       );
       return false;
     }
-    if (Date.now() < uiMutationCooldownUntil) {
+    if (Date.now() < getEffectiveCooldownUntil()) {
       addUILog(
         "warning",
         `仍有在途选退课操作正在收尾，请稍候再${actionText}`,
@@ -3469,6 +3491,13 @@
     // 添加课程
     const addCourseBtn = document.getElementById("cg-add-course");
     const submitAddCourse = () => {
+      if (editingCourseIndex !== null) {
+        log(
+          "⚠️ 当前有正在编辑但尚未保存的课程，请先保存或返回后再添加新课程",
+          "warning",
+        );
+        return;
+      }
       if (!guardCourseMutation("添加课程")) {
         return;
       }
@@ -3897,38 +3926,34 @@
       course.priority = nextPriority;
     }
 
-    const nextReplace = (rInput ? rInput.value : "").trim();
-    if (nextReplace) {
-      course.replaceCode = nextReplace;
-    } else {
-      delete course.replaceCode;
+    const rawReplaceVal = rInput ? rInput.value : "";
+    if (rawReplaceVal !== editingInitialReplaceText) {
+      const nextReplace = rawReplaceVal.trim();
+      if (nextReplace) {
+        course.replaceCode = nextReplace;
+      } else {
+        delete course.replaceCode;
+      }
     }
 
-    const hadExplicitEmptyTime =
-      Object.prototype.hasOwnProperty.call(course, "timeFilter") &&
-      Array.isArray(course.timeFilter) &&
-      course.timeFilter.length === 0;
-    const hadExplicitEmptyTeacher =
-      Object.prototype.hasOwnProperty.call(course, "teacherFilter") &&
-      Array.isArray(course.teacherFilter) &&
-      course.teacherFilter.length === 0;
-
-    const parsedTime = safeParseFilterInput(tInput ? tInput.value : "");
-    if (parsedTime.length > 0) {
-      course.timeFilter = parsedTime;
-    } else if (hadExplicitEmptyTime) {
-      course.timeFilter = [];
-    } else {
-      delete course.timeFilter;
+    const rawTimeVal = tInput ? tInput.value : "";
+    if (rawTimeVal !== editingInitialTimeText) {
+      const parsedTime = safeParseFilterInput(rawTimeVal);
+      if (parsedTime.length > 0) {
+        course.timeFilter = parsedTime;
+      } else {
+        delete course.timeFilter;
+      }
     }
 
-    const parsedTeacher = safeParseFilterInput(mInput ? mInput.value : "");
-    if (parsedTeacher.length > 0) {
-      course.teacherFilter = parsedTeacher;
-    } else if (hadExplicitEmptyTeacher) {
-      course.teacherFilter = [];
-    } else {
-      delete course.teacherFilter;
+    const rawTeacherVal = mInput ? mInput.value : "";
+    if (rawTeacherVal !== editingInitialTeacherText) {
+      const parsedTeacher = safeParseFilterInput(rawTeacherVal);
+      if (parsedTeacher.length > 0) {
+        course.teacherFilter = parsedTeacher;
+      } else {
+        delete course.teacherFilter;
+      }
     }
 
     resetInlineEditor();
@@ -3958,6 +3983,10 @@
 
     const listEl = document.getElementById("cg-course-list");
     if (listEl) {
+      if (editingCourseIndex !== null && editingCourseIndex !== index) {
+        log("⚠️ 请先保存或返回当前正在编辑的课程", "warning");
+        return false;
+      }
       if (editingCourseIndex === index) {
         resetInlineEditor();
       } else {
@@ -3965,6 +3994,13 @@
         editingTargetRef = course;
         editingBaseSig = serializeCourse(course);
         editingListBaseSig = serializeCourseList(TARGET_COURSES);
+        editingInitialReplaceText = String(course.replaceCode || "");
+        editingInitialTimeText = Array.isArray(course.timeFilter)
+          ? course.timeFilter.join(", ")
+          : "";
+        editingInitialTeacherText = Array.isArray(course.teacherFilter)
+          ? course.teacherFilter.join(", ")
+          : "";
       }
       updateCourseList();
       updateStatusDisplay();
@@ -4054,7 +4090,7 @@
       } else if (isScheduled) {
         statusText.textContent = "定时待命";
         statusText.className = "cg-badge-warning";
-      } else if (Date.now() < uiMutationCooldownUntil) {
+      } else if (Date.now() < getEffectiveCooldownUntil()) {
         statusText.textContent = "收尾冷却中";
         statusText.className = "cg-badge-warning";
       } else {
@@ -4087,7 +4123,7 @@
     const stopBtn = document.getElementById("cg-stop-btn");
     if (stopBtn) stopBtn.disabled = !isRunning;
     const addBtn = document.getElementById("cg-add-course");
-    if (addBtn) addBtn.disabled = locked;
+    if (addBtn) addBtn.disabled = Boolean(locked || hasUnsavedEdit);
     const scheduleBtn = document.getElementById("cg-schedule-btn");
     if (scheduleBtn)
       scheduleBtn.disabled = Boolean(isRunning || (!isScheduled && hasUnsavedEdit));
@@ -4203,36 +4239,32 @@
     }
   }
 
-  // 注册内部日志钩子并保持 window.log 纯别名兼容（无双写）
+  // 注册内部日志钩子、保持 window.log 纯别名兼容并统一保护公开启动/定时入口
   function interceptLogs() {
     uiLogHook = function (type, message, courseCode) {
+      if (!isCurrentInstanceActive()) {
+        uiLogHook = null;
+        return;
+      }
+
       const msgStr = String(message == null ? "" : message);
 
-      // 1. 分段单调有界续期在途选退课保护锁
+      // 1. 分段单调有界续期在途选退课保护锁（跨实例共享）
       if (
         msgStr.startsWith("🔄 检测到需要替换课程 ") ||
         msgStr === "找到退选按钮，正在点击..."
       ) {
-        uiMutationCooldownUntil = Math.max(
-          uiMutationCooldownUntil,
-          Date.now() + 4200,
-        );
+        extendMutationCooldown(Date.now() + 4200);
       } else if (
         msgStr === "正在点击确定按钮..." ||
         msgStr.startsWith("✅ 退选成功，立即选择新课程")
       ) {
-        uiMutationCooldownUntil = Math.max(
-          uiMutationCooldownUntil,
-          Date.now() + 4000,
-        );
+        extendMutationCooldown(Date.now() + 4000);
       } else if (
         msgStr === "找到选课元素，正在点击..." ||
         msgStr === "已点击确认按钮"
       ) {
-        uiMutationCooldownUntil = Math.max(
-          uiMutationCooldownUntil,
-          Date.now() + 5000,
-        );
+        extendMutationCooldown(Date.now() + 5000);
       }
 
       const isSyncMilestone =
@@ -4273,15 +4305,41 @@
     };
 
     window.log = log;
+
+    if (window.grab) {
+      const rawStart = window.grab.start;
+      if (typeof rawStart === "function" && !rawStart._cgEditGuarded) {
+        const guardedStart = function (...args) {
+          if (editingCourseIndex !== null) {
+            log(
+              "⚠️ 当前有正在编辑但尚未保存的课程，请先保存或返回后再启动抢课",
+              "warning",
+            );
+            return false;
+          }
+          return rawStart.apply(this, args);
+        };
+        guardedStart._cgEditGuarded = true;
+        window.grab.start = guardedStart;
+      }
+
+      window.grab.schedule = function (timeString) {
+        const targetTime = new Date(timeString);
+        if (isNaN(targetTime.getTime())) {
+          log('❌ 时间格式错误！请使用如: "2025-12-19 14:00:00"', "error");
+          return false;
+        }
+        return setScheduledStart(targetTime) !== false;
+      };
+    }
   }
 
   // 设置定时开抢
   function setScheduledStart(targetTime) {
     if (editingCourseIndex !== null) {
-      addUILog(
+      log(
+        "⚠️ 当前有正在编辑但尚未保存的课程，请先保存或返回后再设定定时开抢",
         "warning",
-        "请先保存或返回当前正在编辑的课程，再设定定时开抢",
-        true,
       );
       return false;
     }
@@ -4348,6 +4406,8 @@
         updateCountdown(diff);
       }
     }, 100);
+
+    return true;
   }
 
   // 取消定时开抢

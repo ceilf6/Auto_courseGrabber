@@ -1126,11 +1126,17 @@ test("定时开抢倒计时归零自动开抢后，#cg-schedule-btn 事件正确
   assert.equal(scheduleBtn.textContent, "⏰ 撤回");
 });
 
-test("行内编辑未保存时拦截启动与定时设定，防止静默使用旧换课配置", () => {
-  const { window, document, getNowMs } = createInteractiveHarness();
+test("行内编辑未保存时统一拦截面板与控制台启动、定时设定、添加新课及切换编辑", () => {
+  const { window, document, getNowMs, mountSelectedCourseRow, mountTeachingClassRow } =
+    createInteractiveHarness();
+  const { dropBtn } = mountSelectedCourseRow({ courseCode: "23306047" });
+  mountTeachingClassRow({ courseCode: "23286514" });
 
   mustGet(document, "cg-course-code").value = "23286514";
   mustGet(document, "cg-replace-code").value = "23306047";
+  mustGet(document, "cg-add-course").click();
+
+  mustGet(document, "cg-course-code").value = "23306050";
   mustGet(document, "cg-add-course").click();
 
   window.editCourseUI(0);
@@ -1138,26 +1144,47 @@ test("行内编辑未保存时拦截启动与定时设定，防止静默使用�
 
   const startBtn = mustGet(document, "cg-start-btn");
   const scheduleBtn = mustGet(document, "cg-schedule-btn");
+  const addBtn = mustGet(document, "cg-add-course");
   assert.equal(startBtn.disabled, true, "未保存编辑期间应禁用开始按钮");
   assert.equal(scheduleBtn.disabled, true, "未保存编辑期间应禁用定时设定按钮");
+  assert.equal(addBtn.disabled, true, "未保存编辑期间应禁用添加课程按钮");
 
+  // 1. 面板点击开始与控制台 grab.start() 均被拦截，不触发旧 replaceCode 退选且保留草稿
   startBtn.click();
-  assert.equal(window.grab.status().status.isRunning, false, "未保存编辑期间点击开始不得启动抢课");
+  assert.equal(window.grab.start(), false, "控制台 grab.start() 在未保存编辑期间应返回 false");
+  assert.equal(window.grab.status().status.isRunning, false);
+  assert.equal(dropBtn.clicked, false, "拦截启动后绝不得点击旧替换课退选按钮");
+  assert.equal(mustGet(document, "cg-edit-replace-0").value, "", "草稿内容不得丢失");
 
-  mustGet(document, "cg-schedule-time").value = formatLocalDateTime(getNowMs() + 10000);
+  // 2. 面板定时按钮与控制台 grab.schedule() 均被拦截且返回 false
+  const futureStr = formatLocalDateTime(getNowMs() + 10000);
+  mustGet(document, "cg-schedule-time").value = futureStr;
   scheduleBtn.click();
-  assert.notEqual(mustGet(document, "cg-timer-display").style.display, "block", "未保存编辑期间不得启动定时");
-  assert.equal(
-    window.grab.schedule(formatLocalDateTime(getNowMs() + 10000)),
-    true, // grab.schedule calls setScheduledStart which returns false while timerDisplay remains hidden
-  );
+  assert.equal(window.grab.schedule(futureStr), false, "未保存编辑期间 grab.schedule() 应返回 false");
   assert.notEqual(mustGet(document, "cg-timer-display").style.display, "block");
 
+  // 3. 添加新课（点击与输入框 Enter）以及切换编辑另一门课均被拦截，不关闭当前编辑器
+  const codeInput = mustGet(document, "cg-course-code");
+  codeInput.value = "BYPASS_COURSE";
+  addBtn.click();
+  codeInput.onkeydown({ key: "Enter", isComposing: false, keyCode: 13, preventDefault() {} });
+  assert.equal(window.editCourseUI(1), false, "未保存编辑期间切换编辑其他课程应被拒绝");
+  assert.equal(window.grab.config.getCourses().length, 2, "未保存编辑期间不得添加新课程");
+  assert.ok(document.getElementById("cg-edit-replace-0"), "编辑器应保持打开");
+  assert.equal(mustGet(document, "cg-edit-replace-0").value, "");
+
+  // 4. 保存修改后，旧 replaceCode 清除，grab.schedule 返回 true，撤回后可正常启动且不触发退选
   window.saveCourseEditUI(0);
   assert.equal(window.grab.config.getCourses()[0].replaceCode, undefined, "保存后应清除旧替换课号");
   assert.equal(startBtn.disabled, false);
-  startBtn.click();
+  assert.equal(addBtn.disabled, false);
+  assert.equal(window.grab.schedule(futureStr), true, "保存后 grab.schedule() 应成功返回 true");
+  assert.equal(mustGet(document, "cg-timer-display").style.display, "block");
+  window.grab.cancelSchedule();
+
+  window.grab.start();
   assert.equal(window.grab.status().status.isRunning, true);
+  assert.equal(dropBtn.clicked, false);
   window.grab.stop();
 });
 
@@ -1242,4 +1269,22 @@ test("行内编辑保留显式空数组过滤器语义，且中文输入法组�
   assert.deepEqual(Array.from(saved.timeFilter), []);
   assert.equal(Object.prototype.hasOwnProperty.call(saved, "teacherFilter"), true);
   assert.deepEqual(Array.from(saved.teacherFilter), []);
+
+  // 3. 含分隔符的原始过滤关键词在未修改该输入框、仅修改优先级保存时保持原数组不拆分
+  window.grab.config.setCourses([
+    {
+      code: "COMPOUND_KEYWORD",
+      priority: 1,
+      timeFilter: ["星期一,第1-2节"],
+      teacherFilter: ["张三;讲师"],
+    },
+  ]);
+  window.editCourseUI(0);
+  mustGet(document, "cg-edit-priority-0").value = "4";
+  window.saveCourseEditUI(0);
+
+  const compoundSaved = window.grab.config.getCourses()[0];
+  assert.equal(compoundSaved.priority, 4);
+  assert.deepEqual(Array.from(compoundSaved.timeFilter), ["星期一,第1-2节"]);
+  assert.deepEqual(Array.from(compoundSaved.teacherFilter), ["张三;讲师"]);
 });
