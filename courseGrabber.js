@@ -2335,10 +2335,12 @@
   let uiLogEpoch = 0;
   let uiLogEntries = [];
   let lastRenderedCoursesSig = "";
+  let lastRenderedGlobalSig = "";
   let editingCourseIndex = null;
   let editingTargetRef = null;
   let editingBaseSig = "";
   let editingListBaseSig = "";
+  let editingInitialPriorityText = "";
   let editingInitialReplaceText = "";
   let editingInitialTimeText = "";
   let editingInitialTeacherText = "";
@@ -2381,6 +2383,9 @@
     if (!course || typeof course !== "object") {
       return JSON.stringify(String(course));
     }
+    const hasPriority =
+      Object.prototype.hasOwnProperty.call(course, "priority") &&
+      course.priority !== undefined;
     const hasTime = Object.prototype.hasOwnProperty.call(course, "timeFilter");
     const hasTeacher = Object.prototype.hasOwnProperty.call(
       course,
@@ -2388,7 +2393,8 @@
     );
     return JSON.stringify({
       code: String(course.code == null ? "" : course.code),
-      priority: Number(course.priority ?? 999),
+      hasPriority: hasPriority,
+      priority: hasPriority ? Number(course.priority) : null,
       replaceCode: String(course.replaceCode == null ? "" : course.replaceCode),
       hasTimeFilter: hasTime,
       timeFilter: Array.isArray(course.timeFilter) ? course.timeFilter : [],
@@ -2397,6 +2403,54 @@
         ? course.teacherFilter
         : [],
     });
+  }
+
+  function serializeGlobalFilters() {
+    return JSON.stringify({
+      globalTime: Array.isArray(GLOBAL_TIME_FILTER) ? GLOBAL_TIME_FILTER : [],
+      globalTeacher: Array.isArray(GLOBAL_TEACHER_FILTER)
+        ? GLOBAL_TEACHER_FILTER
+        : [],
+    });
+  }
+
+  function renderCourseFilterSummaryHTML(course) {
+    const hasOwnTime = Object.prototype.hasOwnProperty.call(
+      course,
+      "timeFilter",
+    );
+    const hasOwnTeacher = Object.prototype.hasOwnProperty.call(
+      course,
+      "teacherFilter",
+    );
+    const effectiveTime = hasOwnTime ? course.timeFilter : GLOBAL_TIME_FILTER;
+    const effectiveTeacher = hasOwnTeacher
+      ? course.teacherFilter
+      : GLOBAL_TEACHER_FILTER;
+    const hasConfig = Boolean(
+      course.replaceCode ||
+        (effectiveTime && effectiveTime.length > 0) ||
+        (effectiveTeacher && effectiveTeacher.length > 0),
+    );
+
+    if (!hasConfig) {
+      return '<div class="cg-course-meta">不限教学班时间与教师</div>';
+    }
+
+    let filterHTML = '<div class="cg-course-filters">';
+    if (course.replaceCode) {
+      filterHTML += `<div class="cg-course-filter-item"><span class="cg-filter-label">🔄 替换</span><span>${safeUIHtml(course.replaceCode)}</span></div>`;
+    }
+    if (effectiveTime && effectiveTime.length > 0) {
+      const timeSuffix = !hasOwnTime ? " (全局)" : "";
+      filterHTML += `<div class="cg-course-filter-item"><span class="cg-filter-label">⏰ 时间</span><span>${safeUIHtml(effectiveTime.join(", ") + timeSuffix)}</span></div>`;
+    }
+    if (effectiveTeacher && effectiveTeacher.length > 0) {
+      const teacherSuffix = !hasOwnTeacher ? " (全局)" : "";
+      filterHTML += `<div class="cg-course-filter-item"><span class="cg-filter-label">👨‍🏫 教师</span><span>${safeUIHtml(effectiveTeacher.join(", ") + teacherSuffix)}</span></div>`;
+    }
+    filterHTML += "</div>";
+    return filterHTML;
   }
 
   function serializeCourseList(courses) {
@@ -2415,6 +2469,7 @@
     editingTargetRef = null;
     editingBaseSig = "";
     editingListBaseSig = "";
+    editingInitialPriorityText = "";
     editingInitialReplaceText = "";
     editingInitialTimeText = "";
     editingInitialTeacherText = "";
@@ -2491,15 +2546,17 @@
         existingUi.id = "courseGrabberUI_stale";
         existingUi.style.display = "none";
       }
-      const existingStyle = document.getElementById("courseGrabberUIStyle");
-      if (
-        existingStyle &&
-        existingStyle.parentElement &&
-        typeof existingStyle.parentElement.removeChild === "function"
-      ) {
-        existingStyle.parentElement.removeChild(existingStyle);
-      }
     }
+    const existingStyle = document.getElementById("courseGrabberUIStyle");
+    if (
+      existingStyle &&
+      existingStyle.parentElement &&
+      typeof existingStyle.parentElement.removeChild === "function"
+    ) {
+      existingStyle.parentElement.removeChild(existingStyle);
+    }
+    // 若宿主移除了旧面板后通过 showGrabberUI 重建，清理指向离树节点的行内编辑状态
+    resetInlineEditor();
 
     // 创建样式
     const style = document.createElement("style");
@@ -3311,6 +3368,20 @@
     // 绑定事件
     bindUIEvents();
 
+    // 回放挂载前或面板重建前缓存的日志条目，保持折叠引用指向新 DOM 节点
+    hydrateUILogs();
+
+    // 若挂载前已设定定时任务，回填时间输入框以便直观查看
+    if (isScheduled && scheduledTime instanceof Date && !isNaN(scheduledTime.getTime())) {
+      const scheduleInput = document.getElementById("cg-schedule-time");
+      if (scheduleInput && !scheduleInput.value) {
+        const pad2 = (n) => String(n).padStart(2, "0");
+        scheduleInput.value =
+          `${scheduledTime.getFullYear()}-${pad2(scheduledTime.getMonth() + 1)}-${pad2(scheduledTime.getDate())}` +
+          `T${pad2(scheduledTime.getHours())}:${pad2(scheduledTime.getMinutes())}:${pad2(scheduledTime.getSeconds())}`;
+      }
+    }
+
     // 初始化课程列表与状态指标
     updateCourseList();
     updateStatusDisplay();
@@ -3691,6 +3762,7 @@
     if (!list) return;
 
     lastRenderedCoursesSig = serializeCourseList(TARGET_COURSES);
+    lastRenderedGlobalSig = serializeGlobalFilters();
 
     const countBadge = document.getElementById("cg-course-count-badge");
     if (countBadge) {
@@ -3711,53 +3783,21 @@
       : "cg-course-list";
 
     list.innerHTML = safeMap(TARGET_COURSES, (course, index) => {
-      const hasOwnTime = Object.prototype.hasOwnProperty.call(
-        course,
-        "timeFilter",
-      );
-      const hasOwnTeacher = Object.prototype.hasOwnProperty.call(
-        course,
-        "teacherFilter",
-      );
-      const effectiveTime = hasOwnTime
-        ? course.timeFilter
-        : GLOBAL_TIME_FILTER;
-      const effectiveTeacher = hasOwnTeacher
-        ? course.teacherFilter
-        : GLOBAL_TEACHER_FILTER;
-      const hasConfig = Boolean(
-        course.replaceCode ||
-          (effectiveTime && effectiveTime.length > 0) ||
-          (effectiveTeacher && effectiveTeacher.length > 0),
-      );
       const badge = getCourseBadgeInfo(course);
       const isEditingThis = editingCourseIndex === index;
       const actionDisabledAttr =
         locked || (hasOpenEditor && !isEditingThis) ? " disabled" : "";
-
-      let filterHTML = "";
-      if (hasConfig) {
-        filterHTML = '<div class="cg-course-filters">';
-        if (course.replaceCode) {
-          filterHTML += `<div class="cg-course-filter-item"><span class="cg-filter-label">🔄 替换</span><span>${safeUIHtml(course.replaceCode)}</span></div>`;
-        }
-        if (effectiveTime && effectiveTime.length > 0) {
-          const timeSuffix = !hasOwnTime ? " (全局)" : "";
-          filterHTML += `<div class="cg-course-filter-item"><span class="cg-filter-label">⏰ 时间</span><span>${safeUIHtml(effectiveTime.join(", ") + timeSuffix)}</span></div>`;
-        }
-        if (effectiveTeacher && effectiveTeacher.length > 0) {
-          const teacherSuffix = !hasOwnTeacher ? " (全局)" : "";
-          filterHTML += `<div class="cg-course-filter-item"><span class="cg-filter-label">👨‍🏫 教师</span><span>${safeUIHtml(effectiveTeacher.join(", ") + teacherSuffix)}</span></div>`;
-        }
-        filterHTML += "</div>";
-      } else {
-        filterHTML =
-          '<div class="cg-course-meta">不限教学班时间与教师</div>';
-      }
+      const hasOwnPriority =
+        Object.prototype.hasOwnProperty.call(course, "priority") &&
+        course.priority !== undefined;
+      const priorityLabel = hasOwnPriority
+        ? `P${escapeHtml(course.priority)}`
+        : "P-";
+      const filterHTML = `<div id="cg-course-filter-box-${index}">${renderCourseFilterSummaryHTML(course)}</div>`;
 
       let editorHTML = "";
       if (isEditingThis) {
-        const rawPriority = String(course.priority ?? 1);
+        const rawPriority = hasOwnPriority ? String(course.priority) : "";
         const rawReplace = String(course.replaceCode || "");
         const rawTime = Array.isArray(course.timeFilter)
           ? course.timeFilter.join(", ")
@@ -3771,7 +3811,7 @@
                         <div class="cg-inline-editor-grid">
                             <div class="cg-field">
                                 <span class="cg-field-label">优先级</span>
-                                <input type="number" class="cg-input cg-filter-input" id="cg-edit-priority-${index}" min="1" value="${escapeHtml(rawPriority)}">
+                                <input type="number" class="cg-input cg-filter-input" id="cg-edit-priority-${index}" min="1" placeholder="默认" value="${escapeHtml(rawPriority)}">
                             </div>
                             <div class="cg-field">
                                 <span class="cg-field-label">替换课号（可选）</span>
@@ -3805,7 +3845,7 @@
                         <div class="cg-course-info">
                             <div class="cg-course-code">
                                 <span>${safeUIHtml(course.code)}</span>
-                                <span class="cg-badge">P${escapeHtml(course.priority)}</span>
+                                <span class="cg-badge">${priorityLabel}</span>
                                 <span class="${badge.className}" id="cg-course-state-${index}">${safeUIHtml(badge.text)}</span>
                             </div>
                             ${filterHTML}
@@ -3824,11 +3864,14 @@
     if (editingCourseIndex !== null && TARGET_COURSES[editingCourseIndex]) {
       const idx = editingCourseIndex;
       const targetCourse = TARGET_COURSES[idx];
+      const hasOwnPrio =
+        Object.prototype.hasOwnProperty.call(targetCourse, "priority") &&
+        targetCourse.priority !== undefined;
       const pInput = document.getElementById(`cg-edit-priority-${idx}`);
       const rInput = document.getElementById(`cg-edit-replace-${idx}`);
       const tInput = document.getElementById(`cg-edit-time-${idx}`);
       const mInput = document.getElementById(`cg-edit-teacher-${idx}`);
-      if (pInput) pInput.value = String(targetCourse.priority ?? 1);
+      if (pInput) pInput.value = hasOwnPrio ? String(targetCourse.priority) : "";
       if (rInput) rInput.value = String(targetCourse.replaceCode || "");
       if (tInput) {
         tInput.value = Array.isArray(targetCourse.timeFilter)
@@ -3952,9 +3995,17 @@
     const tInput = document.getElementById(`cg-edit-time-${index}`);
     const mInput = document.getElementById(`cg-edit-teacher-${index}`);
 
-    const nextPriority = parseInt(pInput ? pInput.value : "", 10);
-    if (!isNaN(nextPriority) && nextPriority >= 1) {
-      course.priority = nextPriority;
+    const rawPriorityVal = pInput ? pInput.value : "";
+    if (rawPriorityVal !== editingInitialPriorityText) {
+      const trimmedPrio = rawPriorityVal.trim();
+      if (!trimmedPrio) {
+        delete course.priority;
+      } else {
+        const nextPriority = parseInt(trimmedPrio, 10);
+        if (!isNaN(nextPriority) && nextPriority >= 1) {
+          course.priority = nextPriority;
+        }
+      }
     }
 
     const rawReplaceVal = rInput ? rInput.value : "";
@@ -4021,10 +4072,16 @@
       if (editingCourseIndex === index) {
         resetInlineEditor();
       } else {
+        const hasOwnPriority =
+          Object.prototype.hasOwnProperty.call(course, "priority") &&
+          course.priority !== undefined;
         editingCourseIndex = index;
         editingTargetRef = course;
         editingBaseSig = serializeCourse(course);
         editingListBaseSig = serializeCourseList(TARGET_COURSES);
+        editingInitialPriorityText = hasOwnPriority
+          ? String(course.priority)
+          : "";
         editingInitialReplaceText = String(course.replaceCode || "");
         editingInitialTimeText = Array.isArray(course.timeFilter)
           ? course.timeFilter.join(", ")
@@ -4156,12 +4213,40 @@
     if (addBtn) addBtn.disabled = Boolean(locked || hasUnsavedEdit);
     const scheduleBtn = document.getElementById("cg-schedule-btn");
     if (scheduleBtn) {
+      const wantScheduleText = isScheduled ? "⏰ 撤回" : "⏰ 设定";
+      const wantScheduleHandler = isScheduled
+        ? cancelScheduledStart
+        : handleScheduleSubmit;
+      if (scheduleBtn.textContent !== wantScheduleText) {
+        scheduleBtn.textContent = wantScheduleText;
+      }
+      if (scheduleBtn.onclick !== wantScheduleHandler) {
+        scheduleBtn.onclick = wantScheduleHandler;
+      }
       scheduleBtn.disabled = isScheduled
         ? false
         : Boolean(isRunning || hasUnsavedEdit);
     }
 
+    const timerEl = document.getElementById("cg-timer-display");
+    if (timerEl) {
+      if (isScheduled && scheduledTime) {
+        if (timerEl.style.display !== "block") {
+          timerEl.style.display = "block";
+          timerEl.className = "cg-timer-display cg-timer-active";
+        }
+        const remain = scheduledTime - new Date();
+        if (remain > 0) {
+          updateCountdown(remain);
+        }
+      } else if (timerEl.style.display === "block") {
+        timerEl.style.display = "none";
+        timerEl.style.animation = "";
+      }
+    }
+
     const currentListSig = serializeCourseList(TARGET_COURSES);
+    const currentGlobalSig = serializeGlobalFilters();
 
     if (editingCourseIndex !== null) {
       const listChanged =
@@ -4186,7 +4271,21 @@
         }
         return;
       }
-    } else if (currentListSig !== lastRenderedCoursesSig) {
+      if (currentGlobalSig !== lastRenderedGlobalSig) {
+        lastRenderedGlobalSig = currentGlobalSig;
+        for (let i = 0; i < TARGET_COURSES.length; i++) {
+          const filterBox = document.getElementById(`cg-course-filter-box-${i}`);
+          if (filterBox) {
+            filterBox.innerHTML = renderCourseFilterSummaryHTML(
+              TARGET_COURSES[i],
+            );
+          }
+        }
+      }
+    } else if (
+      currentListSig !== lastRenderedCoursesSig ||
+      currentGlobalSig !== lastRenderedGlobalSig
+    ) {
       updateCourseList();
       return;
     }
@@ -4227,11 +4326,33 @@
     uiLogEpoch += 1;
   }
 
-  // 添加UI日志（带宿主冲突词零宽脱敏与里程碑分代滑窗折叠）
-  function addUILog(type, message, forceNewEpoch = false) {
+  function formatUILogEntryText(entry) {
+    return entry.count > 1
+      ? `[${entry.time}] ${entry.safeMessage} ×${entry.count}`
+      : `[${entry.time}] ${entry.safeMessage}`;
+  }
+
+  function hydrateUILogs() {
     const logArea = document.getElementById("cg-log-area");
     if (!logArea) return;
+    logArea.innerHTML = "";
+    if (Array.isArray(logArea.children)) {
+      logArea.children.length = 0;
+    }
+    for (let i = 0; i < uiLogEntries.length; i++) {
+      const entry = uiLogEntries[i];
+      const logItem = document.createElement("div");
+      logItem.className = `cg-log-item cg-log-${entry.type}`;
+      logItem.textContent = formatUILogEntryText(entry);
+      logArea.appendChild(logItem);
+      entry.el = logItem;
+    }
+    logArea.scrollTop = logArea.scrollHeight;
+  }
 
+  // 添加UI日志（带宿主冲突词零宽脱敏、挂载前缓存与里程碑分代滑窗折叠）
+  function addUILog(type, message, forceNewEpoch = false) {
+    const logArea = document.getElementById("cg-log-area");
     const safeMessage = sanitizeUITextForHostDOM(message);
     const time = new Date().toLocaleTimeString();
     const isMilestone =
@@ -4247,39 +4368,52 @@
         if (entry.epoch !== uiLogEpoch) {
           break;
         }
-        if (entry.key === sigKey && entry.el) {
+        if (entry.key === sigKey) {
           entry.count += 1;
-          entry.el.textContent = `[${time}] ${safeMessage} ×${entry.count}`;
-          logArea.scrollTop = logArea.scrollHeight;
+          entry.time = time;
+          if (entry.el) {
+            entry.el.textContent = formatUILogEntryText(entry);
+          }
+          if (logArea) {
+            logArea.scrollTop = logArea.scrollHeight;
+          }
           return;
         }
       }
     }
 
-    const logItem = document.createElement("div");
-    logItem.className = `cg-log-item cg-log-${type}`;
-    logItem.textContent = `[${time}] ${safeMessage}`;
+    let logItem = null;
+    if (logArea) {
+      logItem = document.createElement("div");
+      logItem.className = `cg-log-item cg-log-${type}`;
+      logItem.textContent = `[${time}] ${safeMessage}`;
+      logArea.appendChild(logItem);
+      logArea.scrollTop = logArea.scrollHeight;
+    }
 
-    logArea.appendChild(logItem);
     const entryEpoch = isMilestone ? ++uiLogEpoch : uiLogEpoch;
     uiLogEntries.push({
       el: logItem,
+      type: type,
+      time: time,
+      safeMessage: safeMessage,
       epoch: entryEpoch,
       key: `${type}::${safeMessage}`,
       count: 1,
     });
-    logArea.scrollTop = logArea.scrollHeight;
 
-    while (logArea.children && logArea.children.length > 100) {
-      if (typeof logArea.removeChild === "function" && logArea.firstChild) {
-        logArea.removeChild(logArea.firstChild);
-      } else if (Array.isArray(logArea.children)) {
-        logArea.children.shift();
-      } else {
-        break;
-      }
-      if (uiLogEntries.length > 100) {
-        uiLogEntries.shift();
+    while (uiLogEntries.length > 100) {
+      uiLogEntries.shift();
+    }
+    if (logArea) {
+      while (logArea.children && logArea.children.length > 100) {
+        if (typeof logArea.removeChild === "function" && logArea.firstChild) {
+          logArea.removeChild(logArea.firstChild);
+        } else if (Array.isArray(logArea.children)) {
+          logArea.children.shift();
+        } else {
+          break;
+        }
       }
     }
   }
@@ -4445,9 +4579,10 @@
         clearInterval(schedulerIntervalId);
         schedulerIntervalId = null;
         isScheduled = false;
-        if (timerDisplay) {
-          timerDisplay.style.display = "none";
-          timerDisplay.style.animation = "";
+        const liveTimerEl = document.getElementById("cg-timer-display");
+        if (liveTimerEl) {
+          liveTimerEl.style.display = "none";
+          liveTimerEl.style.animation = "";
         }
 
         const btn = document.getElementById("cg-schedule-btn");

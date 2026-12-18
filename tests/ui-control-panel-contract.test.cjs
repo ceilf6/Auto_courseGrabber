@@ -1413,3 +1413,70 @@ test("外部增删改关闭行内草稿时输出明确告警、运行与定时�
   assert.ok(parseInt(ui.style.left, 10) <= 1280 - 428 - 8, `还原后 left(${ui.style.left}) 应钳制在视口内`);
   assert.ok(parseInt(ui.style.top, 10) <= 800 - 680 - 8, `还原后 top(${ui.style.top}) 应按完整高度钳制在视口内`);
 });
+
+test("面板挂载前注册定时与宿主删面板重建均可撤回、全局过滤器原地修改即时同步且无优先级课程保持原字段缺失", async () => {
+  // 1. readyState=loading 阶段先设课程与定时，DOMContentLoaded 挂载面板后显示倒计时、回放挂载前日志并可点击撤回
+  const { window, document, advanceTime, getNowMs, dispatchDocumentEvent } =
+    createInteractiveHarness({ initialReadyState: "loading" });
+
+  window.grab.config.setCourses([{ code: "PRE_MOUNT_COURSE" }]); // 不带 priority
+  const futureStr = formatLocalDateTime(getNowMs() + 5000);
+  assert.equal(window.grab.schedule(futureStr), true);
+
+  document.readyState = "complete";
+  dispatchDocumentEvent("DOMContentLoaded");
+
+  const scheduleBtn = mustGet(document, "cg-schedule-btn");
+  const timerDisplay = mustGet(document, "cg-timer-display");
+  assert.equal(scheduleBtn.textContent, "⏰ 撤回", "挂载前注册的定时应在面板挂载后恢复为撤回按钮");
+  assert.equal(timerDisplay.style.display, "block", "挂载前注册的定时应在面板挂载后显示倒计时");
+  assert.equal(mustGet(document, "cg-schedule-time").value, futureStr, "挂载前注册的定时应回填时间输入框");
+  assert.match(mustGet(document, "cg-log-area").textContent, /定时开抢已设置/, "挂载前日志应在挂载后回放");
+
+  scheduleBtn.click(); // 通过面板撤回
+  assert.equal(scheduleBtn.textContent, "⏰ 设定");
+  assert.equal(timerDisplay.style.display, "none");
+  await advanceTime(6000);
+  assert.equal(window.grab.status().status.isRunning, false, "撤回后推进超过原定时间不得自动启动");
+
+  // 1b. 设定定时后若宿主页面移除了 #courseGrabberUI，调用 showGrabberUI() 重建面板后仍可撤回且不堆积重复 style
+  const futureStr2 = formatLocalDateTime(getNowMs() + 5000);
+  assert.equal(window.grab.schedule(futureStr2), true);
+  const detachedUi = mustGet(document, "courseGrabberUI");
+  detachedUi.parentElement.removeChild(detachedUi);
+  window.showGrabberUI();
+  assert.equal(
+    document.head.children.filter((el) => el.id === "courseGrabberUIStyle").length,
+    1,
+    "重建面板不得在 head 中重复插入 style 标签",
+  );
+  const rebuiltScheduleBtn = mustGet(document, "cg-schedule-btn");
+  assert.equal(rebuiltScheduleBtn.textContent, "⏰ 撤回");
+  rebuiltScheduleBtn.click();
+  await advanceTime(6000);
+  assert.equal(window.grab.status().status.isRunning, false);
+
+  // 2. 无 priority 字段课程仅修改教师过滤保存后，priority 字段继续保持缺失
+  window.editCourseUI(0);
+  mustGet(document, "cg-edit-teacher-0").value = "王教授";
+  window.saveCourseEditUI(0);
+  const noPrioCourse = window.grab.config.getCourses()[0];
+  assert.equal(Object.prototype.hasOwnProperty.call(noPrioCourse, "priority"), false);
+  assert.deepEqual(Array.from(noPrioCourse.teacherFilter), ["王教授"]);
+
+  // 3. 通过 getGlobalTimeFilter().push() 原地修改全局过滤器：待机与行内编辑态均同步更新卡片且保留未保存草稿
+  window.grab.config.setCourses([{ code: "INHERIT_GLOBAL", priority: 1 }]);
+  assert.match(mustGet(document, "cg-course-list").textContent, /不限教学班时间与教师/);
+
+  window.grab.config.getGlobalTimeFilter().push("星期五");
+  await advanceTime(1000);
+  assert.match(mustGet(document, "cg-course-list").textContent, /星期五 \(全局\)/);
+
+  window.editCourseUI(0);
+  mustGet(document, "cg-edit-replace-0").value = "DRAFT_REPLACE";
+  window.grab.config.getGlobalTeacherFilter().push("李讲师");
+  await advanceTime(1000);
+  assert.match(mustGet(document, "cg-course-filter-box-0").textContent, /李讲师 \(全局\)/);
+  assert.equal(mustGet(document, "cg-edit-replace-0").value, "DRAFT_REPLACE", "全局过滤器刷新不得冲刷行内编辑草稿");
+  window.cancelCourseEditUI();
+});
