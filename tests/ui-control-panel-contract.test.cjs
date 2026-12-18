@@ -1480,3 +1480,104 @@ test("面板挂载前注册定时与宿主删面板重建均可撤回、全局�
   assert.equal(mustGet(document, "cg-edit-replace-0").value, "DRAFT_REPLACE", "全局过滤器刷新不得冲刷行内编辑草稿");
   window.cancelCourseEditUI();
 });
+
+test("面板重建保留未保存换课草稿与启动保护、undefined/null/空数组筛选语义严格对齐核心及优先级正整数校验", async () => {
+  const { window, document, getAlerts, advanceTime } = createInteractiveHarness();
+  const alerts = getAlerts();
+  window.grab.config.getGlobalTimeFilter().push("星期四");
+  window.grab.config.getGlobalTeacherFilter().push("赵教授");
+
+  // 1. 打开含 replaceCode 的课程并清空替换课号，宿主移除面板后 showGrabberUI() 重建：草稿与启动保护均保留
+  window.grab.config.setCourses([
+    { code: "SWAP_GUARD", priority: 1, replaceCode: "KEEP_OLD_COURSE" },
+  ]);
+  window.editCourseUI(0);
+  mustGet(document, "cg-edit-replace-0").value = "";
+
+  const oldPanel = mustGet(document, "courseGrabberUI");
+  oldPanel.parentElement.removeChild(oldPanel);
+  window.showGrabberUI();
+
+  assert.equal(
+    mustGet(document, "cg-edit-replace-0").value,
+    "",
+    "面板重建后应恢复清空替换课号的未保存草稿",
+  );
+  assert.equal(mustGet(document, "cg-start-btn").disabled, true);
+  assert.equal(
+    window.grab.start(),
+    false,
+    "面板重建后未保存草稿仍在时必须继续拦截 grab.start()",
+  );
+  assert.equal(window.grab.status().status.isRunning, false);
+
+  assert.equal(window.saveCourseEditUI(0), true);
+  assert.equal(
+    Object.prototype.hasOwnProperty.call(
+      window.grab.config.getCourses()[0],
+      "replaceCode",
+    ),
+    false,
+    "重建面板后点击保存应成功移除 replaceCode",
+  );
+
+  // 1b. 若面板离树期间课程被外部篡改，重建时应关闭过期草稿并输出告警
+  window.editCourseUI(0);
+  mustGet(document, "cg-edit-replace-0").value = "STALE_DRAFT";
+  const panel2 = mustGet(document, "courseGrabberUI");
+  panel2.parentElement.removeChild(panel2);
+  window.grab.config.getCourses()[0].priority = 9;
+  window.showGrabberUI();
+  assert.equal(document.getElementById("cg-inline-editor-0"), null);
+  assert.match(
+    mustGet(document, "cg-log-area").textContent,
+    /检测到课程配置已被外部修改，已关闭未保存的行内编辑草稿/,
+  );
+
+  // 2. timeFilter/teacherFilter 为 undefined / null 时继承全局过滤，显式 [] 时覆盖全局过滤，且原地互转即时重绘
+  window.grab.config.setCourses([
+    { code: "FILTER_SEMANTICS", priority: 1, timeFilter: undefined, teacherFilter: null },
+  ]);
+  await advanceTime(1000);
+  const listEl = mustGet(document, "cg-course-list");
+  assert.match(listEl.textContent, /星期四 \(全局\)/);
+  assert.match(listEl.textContent, /赵教授 \(全局\)/);
+
+  const liveCourse = window.grab.config.getCourses()[0];
+  liveCourse.timeFilter = [];
+  liveCourse.teacherFilter = [];
+  await advanceTime(1000);
+  assert.match(listEl.textContent, /不限教学班时间与教师/);
+
+  liveCourse.timeFilter = undefined;
+  liveCourse.teacherFilter = null;
+  await advanceTime(1000);
+  assert.match(listEl.textContent, /星期四 \(全局\)/);
+  assert.match(listEl.textContent, /赵教授 \(全局\)/);
+
+  // 3. 添加与行内编辑入口统一校验正整数优先级，拒绝 0、负数与科学计数法并保留草稿
+  mustGet(document, "cg-course-code").value = "BAD_PRIO_ADD";
+  for (const badVal of ["0", "-2", "1e2"]) {
+    const prevAlerts = alerts.length;
+    mustGet(document, "cg-course-priority").value = badVal;
+    mustGet(document, "cg-add-course").click();
+    assert.equal(alerts.length, prevAlerts + 1, `添加入口应拒绝无效优先级 ${badVal}`);
+    assert.equal(window.grab.config.getCourses().length, 1);
+  }
+  mustGet(document, "cg-course-code").value = "";
+  mustGet(document, "cg-course-priority").value = "1";
+
+  window.editCourseUI(0);
+  mustGet(document, "cg-edit-replace-0").value = "DRAFT_KEPT";
+  for (const badEditVal of ["1e2", "0", "-1", "2.5"]) {
+    mustGet(document, "cg-edit-priority-0").value = badEditVal;
+    assert.equal(window.saveCourseEditUI(0), false, `行内保存应拒绝无效优先级 ${badEditVal}`);
+    assert.equal(liveCourse.priority, 1, "校验失败时不得改动原课程 priority");
+    assert.equal(liveCourse.replaceCode, undefined, "校验失败时不得部分写入其他字段");
+    assert.equal(mustGet(document, "cg-edit-replace-0").value, "DRAFT_KEPT");
+  }
+  mustGet(document, "cg-edit-priority-0").value = "3";
+  assert.equal(window.saveCourseEditUI(0), true);
+  assert.equal(liveCourse.priority, 3);
+  assert.equal(liveCourse.replaceCode, "DRAFT_KEPT");
+});
