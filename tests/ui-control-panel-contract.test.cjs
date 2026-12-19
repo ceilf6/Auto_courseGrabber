@@ -2040,9 +2040,43 @@ assert.deepEqual(clickOrder, ["23286103", "23286101", "23286102"]);
 window.grab.stop();
 await advanceTime(5500);
 
+clickOrder.length = 0;
+const noPrioPersistent = { code: "23286102" };
+window.grab.config.setCourses([
+{ code: "23286101", priority: 3 },
+noPrioPersistent,
+{ code: "23286103", priority: 1 },
+]);
+window.grab.start();
+assert.equal(window.grab.status().status.isRunning, true);
+assert.deepEqual(clickOrder, ["23286103", "23286101", "23286102"]);
+window.grab.stop();
+assert.equal(window.grab.config.getCourses()[1], noPrioPersistent);
+assert.equal("priority" in window.grab.config.getCourses()[1], false);
+await advanceTime(5500);
+
+clickOrder.length = 0;
+window.grab.config.setCourses([]);
+window.grab.config.getCourses().push({ code: "23286101", priority: 1, replaceCode: [] });
+window.grab.start([{ code: "23286101", replaceCode: "" }]);
+assert.equal(window.grab.status().status.isRunning, true);
+assert.deepEqual(clickOrder, ["23286101"]);
+assert.equal(dropBtn.clickCount, 0);
+window.grab.stop();
+await advanceTime(5500);
+
+const kcPanel = document.createElement("div");
+kcPanel.className = "panel panel-info";
+const kcHead = document.createElement("div");
+kcHead.className = "panel-heading kc_head";
+kcHead.innerHTML = '<h3 class="panel-title"><span class="kcmc">(23286990)<a>动态展开课</a></span></h3><input type="hidden" name="kch_id" value="23286990">';
+kcPanel.appendChild(kcHead);
+document.body.appendChild(kcPanel);
+
 window.grab.config.setCourses([
 { code: "23286514", priority: 1, teacherFilter: ["王教授"] },
 { code: "23286103", priority: 2 },
+{ code: "23286990", priority: 3, teacherFilter: ["张教授"] },
 ]);
 const liveQ = window.grab.config.getCourses();
 liveQ.push({ code: "23286702", replaceCode: "   " });
@@ -2053,8 +2087,19 @@ const hostConfirmBtn = document.createElement("button");
 hostConfirmBtn.textContent = "确定";
 document.body.appendChild(hostConfirmBtn);
 
+window.grab.start(["23286103"]);
+assert.equal(window.grab.status().status.isRunning, true);
+assert.equal(window.grab.removeCourse("23286103"), false);
+assert.equal(window.grab.addCourse("23286990"), true);
+await advanceTime(1600);
+assert.equal(kcHead.clickCount > 0, true);
+assert.equal(window.grab.removeCourse("23286990"), false);
+window.grab.stop();
+await advanceTime(5500);
+
 window.grab.start(["23286514", "23286103"]);
 assert.equal(window.grab.status().status.isRunning, true);
+assert.equal(window.grab.removeCourse("23286103"), false);
 assert.equal(window.grab.addCourse("23286702"), false);
 assert.equal(window.grab.addCourse("23286701"), false);
 assert.equal(window.grab.addCourse("23286705"), false);
@@ -2064,6 +2109,9 @@ const tdAct103 = r103.row.querySelector("td.an");
 tdAct103.innerHTML = '<button onclick="quitCourse()">退选</button>';
 await advanceTime(5000);
 assert.deepEqual(Array.from(window.grab.status().status.selectedCourses), ["23286103"]);
+assert.equal(window.grab.addCourse("23286103"), false);
+const idx103 = window.grab.config.getCourses().findIndex((c) => c && c.code === "23286103");
+if (idx103 !== -1) window.grab.config.getCourses().splice(idx103, 1);
 assert.equal(window.grab.addCourse("23286103"), false);
 assert.equal(window.grab.status().status.activeCourses.includes("23286103"), false);
 
