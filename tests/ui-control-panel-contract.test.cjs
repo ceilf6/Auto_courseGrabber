@@ -172,7 +172,6 @@ test("UI 注入后仍可添加课程、最小化和关闭", () => {
   assert.equal(ui.style.display, "none");
 });
 
-// ========== 交互式可控时钟与全树 DOM 回归测试夹具 ==========
 
 const VOID_TAGS = new Set(["INPUT", "BR", "HR", "IMG", "META", "LINK", "PATH", "CIRCLE", "RECT", "LINE", "POLYLINE", "POLYGON"]);
 
@@ -841,12 +840,10 @@ test("真实冲突链路、状态统计与用户敏感词输入下宿主全树�
   hostConflictToast.textContent = "所选教学班的上课时间与其他教学班有冲突";
   document.body.appendChild(hostConflictToast);
 
-  // 第 1 门课无过滤器，确保真实点击选课并进入冲突检测
   mustGet(document, "cg-course-code").value = "23306047";
   mustGet(document, "cg-course-priority").value = "1";
   mustGet(document, "cg-add-course").click();
 
-  // 第 2 门课包含长短敏感词与 HTML 特殊字符
   mustGet(document, "cg-course-code").value = "时间冲突专题 & <测试>";
   mustGet(document, "cg-course-priority").value = "2";
   mustGet(document, "cg-time-filter").value = "时间有冲突,上课时间与其他教学班有冲突";
@@ -966,7 +963,6 @@ test("HTML 转义、表单原值无零宽污染、行内编辑每秒刷新不丢
   assert.match(courseList.innerHTML, /A_&lt;数据结构&gt;/);
   assert.doesNotMatch(courseList.innerHTML, /<数据结构>/);
 
-  // 编辑含 "冲突" 过滤词的首课，仅改优先级保存后原过滤词不得混入零宽字符
   window.editCourseUI(0);
   assert.equal(getPromptCalls(), 0, "行内编辑不应调用 window.prompt");
   mustGet(document, "cg-edit-priority-0").value = "5";
@@ -974,7 +970,6 @@ test("HTML 转义、表单原值无零宽污染、行内编辑每秒刷新不丢
   assert.equal(window.grab.config.getCourses()[0].priority, 5);
   assert.equal(window.grab.config.getCourses()[0].timeFilter[0], "冲突测试");
 
-  // 编辑第 2 门课期间经历 3 次 1s 状态刷新不丢失未保存输入
   window.editCourseUI(1);
   mustGet(document, "cg-edit-priority-1").value = "3";
   mustGet(document, "cg-edit-time-1").value = "星期三,第3-4节";
@@ -985,7 +980,6 @@ test("HTML 转义、表单原值无零宽污染、行内编辑每秒刷新不丢
   assert.equal(window.grab.config.getCourses()[1].priority, 3);
   assert.deepEqual(window.grab.config.getCourses()[1].timeFilter, ["星期三", "第3-4节"]);
 
-  // 静默删除首课造成索引前移后，立即按旧索引保存不得覆盖 C
   window.editCourseUI(1);
   mustGet(document, "cg-edit-replace-1").value = "99999999";
   window.grab.config.getCourses().splice(0, 1);
@@ -995,7 +989,6 @@ test("HTML 转义、表单原值无零宽污染、行内编辑每秒刷新不丢
   assert.equal(window.grab.config.getCourses()[1].code, "C_23306050");
   assert.equal(window.grab.config.getCourses()[1].replaceCode, undefined);
 
-  // 恢复 3 门课，编辑 A 期间外部静默删除 B，立即调用 removeCourseUI(1) 不得错删 C
   window.grab.config.setCourses([
     { code: "A", priority: 1 },
     { code: "B", priority: 2 },
@@ -1010,7 +1003,6 @@ test("HTML 转义、表单原值无零宽污染、行内编辑每秒刷新不丢
     "外部静默篡改后按旧索引删除应被快照拦截，不得错删 C",
   );
 
-  // setCourses 触发里程碑日志同步退出编辑态并重绘
   window.editCourseUI(0);
   assert.ok(document.getElementById("cg-edit-priority-0"));
   window.grab.config.setCourses([{ code: "ONLY_A", priority: 1 }]);
@@ -1019,7 +1011,6 @@ test("HTML 转义、表单原值无零宽污染、行内编辑每秒刷新不丢
 });
 
 test("换课全链路、跨轮重叠退选失败、debug 干扰与缺确认按钮下的分段有界收尾锁", async () => {
-  // (5a) 完整换课链路 + 缺选课确认按钮不死锁 + grab.debug 不误清
   {
     const { window, document, advanceTime, mountTeachingClassRow, mountSelectedCourseRow } =
       createInteractiveHarness();
@@ -1056,7 +1047,6 @@ test("换课全链路、跨轮重叠退选失败、debug 干扰与缺确认按�
     assert.equal(window.grab.config.getCourses().length, 0, "解锁后应允许正常删除课程");
   }
 
-  // (5b) 跨轮重叠退选第二轮失败不提前清锁，定时等待期同样锁定
   {
     const { window, document, advanceTime, getNowMs, mountTeachingClassRow, mountSelectedCourseRow } =
       createInteractiveHarness();
@@ -1084,7 +1074,6 @@ test("换课全链路、跨轮重叠退选失败、debug 干扰与缺确认按�
     await advanceTime(5300); // t=9150ms，有界窗口到期解锁
     assert.equal(mustGet(document, "cg-add-course").disabled, false);
 
-    // (5c) 定时等待期可观测锁定与撤回解锁
     mustGet(document, "cg-schedule-time").value = formatLocalDateTime(getNowMs() + 10000);
     mustGet(document, "cg-schedule-btn").click();
     assert.equal(mustGet(document, "cg-add-course").disabled, true);
@@ -1151,21 +1140,18 @@ test("行内编辑未保存时统一拦截面板与控制台启动、定时设�
   assert.equal(scheduleBtn.disabled, true, "未保存编辑期间应禁用定时设定按钮");
   assert.equal(addBtn.disabled, true, "未保存编辑期间应禁用添加课程按钮");
 
-  // 1. 面板点击开始与控制台 grab.start() 均被拦截，不触发旧 replaceCode 退选且保留草稿
   startBtn.click();
   assert.equal(window.grab.start(), false, "控制台 grab.start() 在未保存编辑期间应返回 false");
   assert.equal(window.grab.status().status.isRunning, false);
   assert.equal(dropBtn.clicked, false, "拦截启动后绝不得点击旧替换课退选按钮");
   assert.equal(mustGet(document, "cg-edit-replace-0").value, "", "草稿内容不得丢失");
 
-  // 2. 面板定时按钮与控制台 grab.schedule() 均被拦截且返回 false
   const futureStr = formatLocalDateTime(getNowMs() + 10000);
   mustGet(document, "cg-schedule-time").value = futureStr;
   scheduleBtn.click();
   assert.equal(window.grab.schedule(futureStr), false, "未保存编辑期间 grab.schedule() 应返回 false");
   assert.notEqual(mustGet(document, "cg-timer-display").style.display, "block");
 
-  // 3. 添加新课（点击与输入框 Enter）以及切换编辑另一门课均被拦截，不关闭当前编辑器
   const codeInput = mustGet(document, "cg-course-code");
   codeInput.value = "BYPASS_COURSE";
   addBtn.click();
@@ -1175,7 +1161,6 @@ test("行内编辑未保存时统一拦截面板与控制台启动、定时设�
   assert.ok(document.getElementById("cg-edit-replace-0"), "编辑器应保持打开");
   assert.equal(mustGet(document, "cg-edit-replace-0").value, "");
 
-  // 4. 保存修改后，旧 replaceCode 清除，grab.schedule 返回 true，撤回后可正常启动且不触发退选
   window.saveCourseEditUI(0);
   assert.equal(window.grab.config.getCourses()[0].replaceCode, undefined, "保存后应清除旧替换课号");
   assert.equal(startBtn.disabled, false);
@@ -1196,7 +1181,6 @@ test("同一窗口重复粘贴加载脚本后重建面板绑定并淘汰旧刷�
   mustGet(document, "cg-course-code").value = "OLD_COURSE";
   mustGet(document, "cg-add-course").click();
 
-  // 模拟用户在控制台再次粘贴整份脚本
   reloadScript();
 
   assert.equal(window.grab.config.getCourses().length, 0, "新实例课程列表应独立");
@@ -1208,7 +1192,6 @@ test("同一窗口重复粘贴加载脚本后重建面板绑定并淘汰旧刷�
   assert.equal(window.grab.status().status.isRunning, true);
   assert.equal(mustGet(document, "cg-stop-btn").disabled, false);
 
-  // 推进超过 2 秒，确保旧实例遗留定时器已自检退出、不会把新面板的停止按钮覆盖成 disabled
   await advanceTime(2500);
   assert.equal(mustGet(document, "cg-stop-btn").disabled, false, "旧实例定时器不得覆盖新面板停止按钮状态");
   assert.match(mustGet(document, "cg-log-area").textContent, /NEW_23286514/);
@@ -1245,7 +1228,6 @@ test("行内编辑保留显式空数组过滤器语义，且中文输入法组�
   const { window, document, reloadScript } = createInteractiveHarness();
   reloadScript(globalFilterSource);
 
-  // 1. 中文输入法组合态 Enter（isComposing 与 keyCode 229）不误提交
   const codeInput = mustGet(document, "cg-course-code");
   codeInput.value = "机器学习";
   codeInput.onkeydown({ key: "Enter", isComposing: true, keyCode: 13, preventDefault() {} });
@@ -1257,7 +1239,6 @@ test("行内编辑保留显式空数组过滤器语义，且中文输入法组�
   assert.equal(window.grab.config.getCourses().length, 1, "普通 Enter 应正常提交添加课程");
   assert.match(mustGet(document, "cg-course-list").textContent, /星期五 \(全局\)/);
 
-  // 2. 显式空数组过滤器（覆盖非空全局过滤器）仅修改优先级保存后仍保持显式 []
   window.grab.config.setCourses([
     { code: "EXPLICIT_NO_FILTER", priority: 1, timeFilter: [], teacherFilter: [] },
   ]);
@@ -1272,7 +1253,6 @@ test("行内编辑保留显式空数组过滤器语义，且中文输入法组�
   assert.equal(Object.prototype.hasOwnProperty.call(saved, "teacherFilter"), true);
   assert.deepEqual(Array.from(saved.teacherFilter), []);
 
-  // 3. 含分隔符的原始过滤关键词在未修改该输入框、仅修改优先级保存时保持原数组不拆分
   window.grab.config.setCourses([
     {
       code: "COMPOUND_KEYWORD",
@@ -1292,7 +1272,6 @@ test("行内编辑保留显式空数组过滤器语义，且中文输入法组�
 });
 
 test("readyState=loading 期间重复注入与换课途中重贴脚本均保持新实例保护与跨实例冷却续期", async () => {
-  // 1. readyState=loading 连续注入两次后触发 DOMContentLoaded，grab.start 保护必须绑定在最新实例上
   {
     const { window, document, reloadScript, dispatchDocumentEvent, mountSelectedCourseRow } =
       createInteractiveHarness({ initialReadyState: "loading" });
@@ -1316,7 +1295,6 @@ test("readyState=loading 期间重复注入与换课途中重贴脚本均保持�
     assert.equal(dropBtn.clicked, false);
   }
 
-  // 2. 换课途中重新粘贴脚本，旧实例在途退选确认与选课点击仍继续延长共享冷却锁
   {
     const { window, document, advanceTime, reloadScript, mountTeachingClassRow, mountSelectedCourseRow } =
       createInteractiveHarness();
@@ -1360,7 +1338,6 @@ test("外部增删改关闭行内草稿时输出明确告警、运行与定时�
   mustGet(document, "cg-replace-code").value = "23306047";
   mustGet(document, "cg-add-course").click();
 
-  // 1. 外部控制台 grab.addCourse 与静默数组修改关闭未保存编辑时均输出告警并恢复开始按钮可用
   window.editCourseUI(0);
   mustGet(document, "cg-edit-replace-0").value = "";
   window.grab.addCourse("EXT_COURSE", 2);
@@ -1381,7 +1358,6 @@ test("外部增删改关闭行内草稿时输出明确告警、运行与定时�
   );
   assert.equal(mustGet(document, "cg-start-btn").disabled, false);
 
-  // 2. 运行与定时并存时，面板 #cg-schedule-btn（⏰ 撤回）始终保持可用，撤回后不会到点重开
   const futureStr = formatLocalDateTime(getNowMs() + 5000);
   assert.equal(window.grab.schedule(futureStr), true);
   window.grab.start();
@@ -1396,7 +1372,6 @@ test("外部增删改关闭行内草稿时输出明确告警、运行与定时�
   await advanceTime(6000);
   assert.equal(window.grab.status().status.isRunning, false, "撤回定时后推进过原定时间不得自动重启");
 
-  // 3. 胶囊态拖至右下角边缘后还原展开，坐标自动按完整宽高重新钳制进视口内
   const ui = mustGet(document, "courseGrabberUI");
   const minBtn = mustGet(document, "cg-minimize-btn");
   const header = ui.querySelector(".cg-header");
@@ -1416,7 +1391,6 @@ test("外部增删改关闭行内草稿时输出明确告警、运行与定时�
 });
 
 test("面板挂载前注册定时与宿主删面板重建均可撤回、全局过滤器原地修改即时同步且无优先级课程保持原字段缺失", async () => {
-  // 1. readyState=loading 阶段先设课程与定时，DOMContentLoaded 挂载面板后显示倒计时、回放挂载前日志并可点击撤回
   const { window, document, advanceTime, getNowMs, dispatchDocumentEvent } =
     createInteractiveHarness({ initialReadyState: "loading" });
 
@@ -1440,7 +1414,6 @@ test("面板挂载前注册定时与宿主删面板重建均可撤回、全局�
   await advanceTime(6000);
   assert.equal(window.grab.status().status.isRunning, false, "撤回后推进超过原定时间不得自动启动");
 
-  // 1b. 设定定时后若宿主页面移除了 #courseGrabberUI，调用 showGrabberUI() 重建面板后仍可撤回且不堆积重复 style
   const futureStr2 = formatLocalDateTime(getNowMs() + 5000);
   assert.equal(window.grab.schedule(futureStr2), true);
   const detachedUi = mustGet(document, "courseGrabberUI");
@@ -1457,7 +1430,6 @@ test("面板挂载前注册定时与宿主删面板重建均可撤回、全局�
   await advanceTime(6000);
   assert.equal(window.grab.status().status.isRunning, false);
 
-  // 2. 无 priority 字段课程仅修改教师过滤保存后，priority 字段继续保持缺失
   window.editCourseUI(0);
   mustGet(document, "cg-edit-teacher-0").value = "王教授";
   window.saveCourseEditUI(0);
@@ -1465,7 +1437,6 @@ test("面板挂载前注册定时与宿主删面板重建均可撤回、全局�
   assert.equal(Object.prototype.hasOwnProperty.call(noPrioCourse, "priority"), false);
   assert.deepEqual(Array.from(noPrioCourse.teacherFilter), ["王教授"]);
 
-  // 3. 通过 getGlobalTimeFilter().push() 原地修改全局过滤器：待机与行内编辑态均同步更新卡片且保留未保存草稿
   window.grab.config.setCourses([{ code: "INHERIT_GLOBAL", priority: 1 }]);
   assert.match(mustGet(document, "cg-course-list").textContent, /不限教学班时间与教师/);
 
@@ -1488,7 +1459,6 @@ test("面板重建保留未保存换课草稿与启动保护、undefined/null/�
   window.grab.config.getGlobalTimeFilter().push("星期四");
   window.grab.config.getGlobalTeacherFilter().push("赵教授");
 
-  // 1. 打开含 replaceCode 的课程并清空替换课号，宿主移除面板后 showGrabberUI() 重建：草稿与启动保护均保留
   window.grab.config.setCourses([
     { code: "SWAP_GUARD", priority: 1, replaceCode: "KEEP_OLD_COURSE" },
   ]);
@@ -1522,7 +1492,6 @@ test("面板重建保留未保存换课草稿与启动保护、undefined/null/�
     "重建面板后点击保存应成功移除 replaceCode",
   );
 
-  // 1b. 若面板离树期间课程被外部篡改，重建时应关闭过期草稿并输出告警
   window.editCourseUI(0);
   mustGet(document, "cg-edit-replace-0").value = "STALE_DRAFT";
   const panel2 = mustGet(document, "courseGrabberUI");
@@ -1535,7 +1504,6 @@ test("面板重建保留未保存换课草稿与启动保护、undefined/null/�
     /检测到课程配置已被外部修改，已关闭未保存的行内编辑草稿/,
   );
 
-  // 2. timeFilter/teacherFilter 为 undefined / null 时继承全局过滤，显式 [] 时覆盖全局过滤，且原地互转即时重绘
   window.grab.config.setCourses([
     { code: "FILTER_SEMANTICS", priority: 1, timeFilter: undefined, teacherFilter: null },
   ]);
@@ -1556,7 +1524,6 @@ test("面板重建保留未保存换课草稿与启动保护、undefined/null/�
   assert.match(listEl.textContent, /星期四 \(全局\)/);
   assert.match(listEl.textContent, /赵教授 \(全局\)/);
 
-  // 3. 添加与行内编辑入口统一校验正整数优先级，拒绝 0、负数与科学计数法并保留草稿
   mustGet(document, "cg-course-code").value = "BAD_PRIO_ADD";
   for (const badVal of ["0", "-2", "1e2"]) {
     const prevAlerts = alerts.length;
@@ -1599,7 +1566,6 @@ test("离树直接保存拒绝误清空、同卡片重复编辑保留草稿、�
     { code: "COURSE_P1", priority: 1 },
   ]);
 
-  // 1. 同卡片编辑按钮在编辑期间禁用，且重复调用 editCourseUI(0) 不会丢弃草稿或解除启动保护
   assert.equal(window.editCourseUI(0), true);
   mustGet(document, "cg-edit-replace-0").value = "";
   assert.equal(mustGet(document, "cg-edit-btn-0").disabled, true, "当前编辑卡片的编辑按钮应禁用防误触");
@@ -1607,7 +1573,6 @@ test("离树直接保存拒绝误清空、同卡片重复编辑保留草稿、�
   assert.equal(mustGet(document, "cg-edit-replace-0").value, "", "重复调用后未保存草稿不得丢失");
   assert.equal(window.grab.start(), false, "重复调用后启动保护仍须生效");
 
-  // 2. 面板离树期间直接调用 saveCourseEditUI(0) 拒绝保存，绝不把缺失输入框当作清空字段，也不落入 prompt
   const detached = mustGet(document, "courseGrabberUI");
   detached.parentElement.removeChild(detached);
   assert.equal(window.saveCourseEditUI(0), false, "面板离树时直接保存必须被拒绝");
@@ -1620,12 +1585,10 @@ test("离树直接保存拒绝误清空、同卡片重复编辑保留草稿、�
   assert.deepEqual(Array.from(c0.teacherFilter), ["张教授"]);
   assert.equal(window.grab.start(), false, "离树保存被拒后启动保护继续保留");
 
-  // 恢复面板后草稿仍在，可正常取消编辑
   window.showGrabberUI();
   assert.equal(mustGet(document, "cg-edit-replace-0").value, "");
   window.cancelCourseEditUI();
 
-  // 3. 禁止将已有优先级的课程主动清空为无优先级（防止 [3, undefined, 1] 破坏核心排序比较器）
   assert.equal(window.editCourseUI(1), true);
   mustGet(document, "cg-edit-priority-1").value = "";
   const prevAlertCount = alerts.length;
@@ -1634,7 +1597,6 @@ test("离树直接保存拒绝误清空、同卡片重复编辑保留草稿、�
   assert.equal(window.grab.config.getCourses()[1].priority, 2, "原 priority 必须保持不变");
   window.cancelCourseEditUI();
 
-  // 4. 真实浏览器 <input type="number"> 非法输入（value === "" 且 validity.badInput === true）在添加与编辑入口均被拦截
   mustGet(document, "cg-course-code").value = "BAD_NUM_ADD";
   const addPrioInput = mustGet(document, "cg-course-priority");
   addPrioInput.value = "";
@@ -1646,7 +1608,6 @@ test("离树直接保存拒绝误清空、同卡片重复编辑保留草稿、�
   addPrioInput.validity.badInput = false;
   mustGet(document, "cg-course-code").value = "";
 
-  // 即使原课程本就无 priority 字段（editingInitialPriorityText === ""），badInput 也必须拦截
   window.grab.config.setCourses([{ code: "NO_PRIO_INIT" }]);
   assert.equal(window.editCourseUI(0), true);
   const editPrioInput = mustGet(document, "cg-edit-priority-0");
@@ -1658,7 +1619,6 @@ test("离树直接保存拒绝误清空、同卡片重复编辑保留草稿、�
   assert.equal(alerts.length, beforeEditAlerts + 1);
   assert.equal(window.grab.config.getCourses()[0].teacherFilter, undefined);
 
-  // 清除 badInput 后保持优先级留空保存，仍兼容保留无 priority 字段语义
   editPrioInput.validity.badInput = false;
   assert.equal(window.saveCourseEditUI(0), true);
   assert.equal(
@@ -1682,7 +1642,6 @@ test("重贴脚本后旧启动/定时引用彻底失效、跨索引误保存不�
   const { dropBtn } = mountSelectedCourseRow({ courseCode: "23306047" });
   const { selectBtn } = mountTeachingClassRow({ courseCode: "23286514" });
 
-  // 1. 保存旧实例引用后重贴脚本，调用旧 grab.start / grab.schedule / grab.debug / UI 方法均不得触发旧实例幽灵轮询或退选
   window.grab.config.setCourses([
     { code: "23286514", priority: 1, replaceCode: "23306047" },
   ]);
@@ -1708,7 +1667,6 @@ test("重贴脚本后旧启动/定时引用彻底失效、跨索引误保存不�
   assert.equal(selectBtn.clicked, false, "旧实例被拒后绝不得点击选课按钮");
   assert.equal(window.grab.status().status.isRunning, false);
 
-  // 2. 编辑第 0 门课时误用错误索引调用 saveCourseEditUI(1) / (-1) / ("0")：仅拒绝本次保存，不清除草稿亦不解除启动保护
   window.grab.config.setCourses([
     { code: "COURSE_0", priority: 1, replaceCode: "OLD_DROP_CODE" },
     { code: "COURSE_1", priority: 2 },
@@ -1723,7 +1681,6 @@ test("重贴脚本后旧启动/定时引用彻底失效、跨索引误保存不�
   assert.equal(mustGet(document, "cg-edit-replace-0").value, "", "当前未保存草稿必须保留");
   assert.equal(window.grab.start(), false, "启动保护必须继续生效");
 
-  // 3a. 保留 #courseGrabberUI 根节点，仅移除单个输入框 #cg-edit-replace-0：保存被拒后调用 showGrabberUI() 即可修复并保存
   const singleInput = mustGet(document, "cg-edit-replace-0");
   singleInput.parentElement.removeChild(singleInput);
   assert.equal(document.getElementById("cg-edit-replace-0"), null);
@@ -1737,7 +1694,6 @@ test("重贴脚本后旧启动/定时引用彻底失效、跨索引误保存不�
   assert.equal(window.saveCourseEditUI(0), true);
   assert.equal(window.grab.config.getCourses()[0].replaceCode, undefined);
 
-  // 3b. 整个 #cg-inline-editor-0 被移除但 #courseGrabberUI 仍在：周期巡检自动自愈恢复草稿与保存按钮，不会永久锁死面板
   assert.equal(window.editCourseUI(0), true);
   mustGet(document, "cg-edit-teacher-0").value = "周教授";
   const editorBox = mustGet(document, "cg-inline-editor-0");
@@ -1757,7 +1713,6 @@ test("重贴脚本后旧启动/定时引用彻底失效、跨索引误保存不�
 test("宿主通过 innerHTML 重建同 ID 编辑节点时拒绝误用旧属性保存并恢复草稿，且控制台改期同步更新时间输入框", () => {
   const { window, document, getNowMs } = createInteractiveHarness();
 
-  // 1. 打开含 replaceCode 的课程并清空替换课号，宿主执行 list.innerHTML = list.innerHTML 重建同 ID 节点
   window.grab.config.setCourses([
     { code: "INNERHTML_SWAP", priority: 1, replaceCode: "OLD_REPLACE_CODE" },
   ]);
@@ -1786,7 +1741,6 @@ test("宿主通过 innerHTML 重建同 ID 编辑节点时拒绝误用旧属性�
   assert.equal(window.saveCourseEditUI(0), true);
   assert.equal(window.grab.config.getCourses()[0].replaceCode, undefined);
 
-  // 2. 已挂载面板先设定定时 A，再通过控制台 grab.schedule() 改期为 B，#cg-schedule-time 同步更新为 B
   const t1 = formatLocalDateTime(getNowMs() + 60000);
   const t2 = formatLocalDateTime(getNowMs() + 120000);
   const scheduleInput = mustGet(document, "cg-schedule-time");
@@ -1809,7 +1763,6 @@ test("运行中同 ID 重建主控区后可通过 showGrabberUI 恢复停止能�
     mountSelectedCourseRow,
   } = createInteractiveHarness();
 
-  // 1. 运行期间执行 .cg-footer.innerHTML = .cg-footer.innerHTML 重建同 ID 停止按钮：showGrabberUI() 检测节点身份变化并重建绑定
   window.grab.config.setCourses([{ code: "STOP_REBIND_TEST", priority: 1 }]);
   assert.equal(window.grab.start(), undefined);
   assert.equal(window.grab.status().status.isRunning, true);
@@ -1830,7 +1783,6 @@ test("运行中同 ID 重建主控区后可通过 showGrabberUI 恢复停止能�
   healedStopBtn.click();
   assert.equal(window.grab.status().status.isRunning, false, "恢复后的停止按钮点击后应立即停止运行任务");
 
-  // 2. 换课退选在途收尾冷却期：面板开始按钮与 grab.start() 均拒绝重启，不重复点击退选；冷却期内到期的定时延后至冷却结束后安全启动
   const { dropBtn, modal } = mountSelectedCourseRow({ courseCode: "23306047" });
   mountTeachingClassRow({ courseCode: "23286514" });
   window.grab.config.setCourses([
@@ -1845,13 +1797,11 @@ test("运行中同 ID 重建主控区后可通过 showGrabberUI 恢复停止能�
   assert.equal(window.grab.status().status.isRunning, false);
   assert.equal(mustGet(document, "cg-start-btn").disabled, true, "收尾冷却期开始按钮必须禁用");
 
-  // 冷却期间尝试点击开始按钮与调用 grab.start() 均被拦截，退选按钮点击次数不增加
   mustGet(document, "cg-start-btn").click();
   assert.equal(window.grab.start(), false, "收尾冷却期 grab.start() 必须返回 false");
   assert.equal(window.grab.status().status.isRunning, false);
   assert.equal(dropBtn.clickCount, 1, "冷却期拦截重启后不得重复点击退选按钮");
 
-  // 设定一个在冷却期内（+1500ms）到期的定时任务：到期时仍在冷却期内不得提前重叠启动，冷却结束后自动启动
   const dueInCooldown = formatLocalDateTime(getNowMs() + 1500);
   assert.equal(window.grab.schedule(dueInCooldown), true);
 
@@ -1869,7 +1819,6 @@ test("运行中同 ID 重建主控区后可通过 showGrabberUI 恢复停止能�
 });
 
 test("运行中到期的定时任务即时消费不在停机后误重启、核心节点移至面板外不触发递归重建且 resize 监听无泄漏", async () => {
-  // 1. 先设定 1s 后启动的定时，随后立即手动 grab.start()（触发选课进入冷却期）；1s 到期时应直接消费定时，1.1s 手动停止后推进至冷却结束绝不再自动重启
   const { window, document, advanceTime, getNowMs, mountTeachingClassRow } =
     createInteractiveHarness();
   const { selectBtn } = mountTeachingClassRow({ courseCode: "23286514" });
@@ -1889,7 +1838,6 @@ test("运行中到期的定时任务即时消费不在停机后误重启、核�
   assert.equal(window.grab.status().status.isRunning, false, "用户明确停止后绝不得在冷却结束时自行重启");
   assert.equal(selectBtn.clickCount, 1, "停机后不得再次点击选课按钮");
 
-  // 2. 将 #cg-stop-btn 移出面板挂到 document.body 首部（且在原节点绑定宿主 onclick）：调用 showGrabberUI() 不递归栈溢出、不覆盖外部节点 onclick，且新面板内停止按钮正常生效
   let addResizeCount = 0;
   let removeResizeCount = 0;
   window.addEventListener = (type) => {
@@ -1905,7 +1853,6 @@ test("运行中到期的定时任务即时消费不在停机后误重启、核�
   const strayStopBtn = mustGet(document, "cg-stop-btn");
   const hostHandler = () => "host-owned";
   strayStopBtn.onclick = hostHandler;
-  // 移到 document.body 最前面，模拟真实浏览器中同 ID 外部节点排在新面板之前
   if (strayStopBtn.parentElement) {
     strayStopBtn.parentElement.removeChild(strayStopBtn);
   }
@@ -1922,7 +1869,6 @@ test("运行中到期的定时任务即时消费不在停机后误重启、核�
   innerStopBtn.click();
   assert.equal(window.grab.status().status.isRunning, false, "点击新面板内的停止按钮应立即停机");
 
-  // 再次强制重建一次面板，验证旧 resize 监听器在每次重建前被解绑不累积泄漏
   panelRoot.parentElement.removeChild(panelRoot);
   assert.equal(window.showGrabberUI(), true);
   assert.ok(removeResizeCount >= 1 && addResizeCount >= 2, "面板重建应先解绑上一轮 resize 监听器");
@@ -1934,7 +1880,6 @@ test("定时到期与 100ms 检查间隙内停机不误重启、添加课程表�
   const { selectBtn } = mountTeachingClassRow({ courseCode: "23286514" });
   window.grab.config.setCourses([{ code: "23286514", priority: 1 }]);
 
-  // 1. 设定 +1050ms（不对齐 100ms 检查周期）的 ISO 毫秒时间，立即启动；在 t=1075ms（已过 1050ms 但未到 1100ms 检查点）停机，推进 6000ms 绝不误重启
   const subTickIso = new Date(getNowMs() + 1050).toISOString();
   assert.equal(window.grab.schedule(subTickIso), true);
   window.grab.start();
@@ -1953,7 +1898,6 @@ test("定时到期与 100ms 检查间隙内停机不误重启、添加课程表�
   );
   assert.equal(selectBtn.clickCount, clicksBeforeStop, "停机后选课按钮点击次数不得增加");
 
-  // 2. 填写课程号与教师过滤条件后，在 1s 巡检前将 #cg-teacher-filter 移出面板并立即点击添加：拒绝丢失教师过滤提交，自动修复面板并恢复输入草稿
   const ui = mustGet(document, "courseGrabberUI");
   ui.querySelector("#cg-course-code").value = "ADD_GUARD_COURSE";
   ui.querySelector("#cg-teacher-filter").value = "孙教授";
@@ -1979,7 +1923,6 @@ test("定时到期与 100ms 检查间隙内停机不误重启、添加课程表�
   assert.ok(added);
   assert.deepEqual(Array.from(added.teacherFilter), ["孙教授"]);
 
-  // 3. 面板离树时调用 window.editCourseUI(0) 直接提示并返回 false，绝不落入旧 prompt 分支破坏显式 [] 或含逗号关键词
   window.grab.config.setCourses([
     { code: "OFFTREE_EDIT", priority: 1, timeFilter: [], teacherFilter: ["星期一,第1-2节"] },
   ]);
@@ -1998,7 +1941,6 @@ test("Object.seal/freeze 只读课程拒绝部分写入并保留启动保护，�
   const { dropBtn } = mountSelectedCourseRow({ courseCode: "23306047" });
   mountTeachingClassRow({ courseCode: "23286514" });
 
-  // 1. Object.seal 课程尝试同时改 priority 并删除 replaceCode：拒绝部分写入（priority 保持 1），保留草稿与启动拦截锁，不触发误退选
   const sealed = Object.seal({ code: "23286514", priority: 1, replaceCode: "23306047" });
   const frozen = Object.freeze({ code: "FROZEN_C", priority: 2 });
   window.grab.config.setCourses([sealed, frozen]);
@@ -2020,7 +1962,6 @@ test("Object.seal/freeze 只读课程拒绝部分写入并保留启动保护，�
   assert.equal(frozen.priority, 2);
   window.cancelCourseEditUI();
 
-  // 2. 填写未提交的添加课程与定时表单后移除 #cg-teacher-filter：分别经 1s 周期巡检先触发重建、以及手动 showGrabberUI() 重建，草稿均完整保留
   const draftFuture = formatLocalDateTime(getNowMs() + 90000);
   let ui = mustGet(document, "courseGrabberUI");
   ui.querySelector("#cg-course-code").value = "TICK_HEAL_COURSE";
@@ -2042,7 +1983,6 @@ test("Object.seal/freeze 只读课程拒绝部分写入并保留启动保护，�
   assert.equal(ui.querySelector("#cg-replace-code").value, "REP_1");
   assert.equal(ui.querySelector("#cg-schedule-time").value, draftFuture);
 
-  // 手动 showGrabberUI() 触发重建同样保留草稿
   const t2 = ui.querySelector("#cg-time-filter");
   t2.parentElement.removeChild(t2);
   assert.equal(window.showGrabberUI(), true);
@@ -2059,7 +1999,6 @@ test("原型继承 replaceCode 清空时拒绝伪删除并保持启动保护，�
   const { dropBtn } = mountSelectedCourseRow({ courseCode: "23306047" });
   mountTeachingClassRow({ courseCode: "23286514" });
 
-  // 1. 原型继承 replaceCode 以及自有字段覆盖原型默认 replaceCode：清空保存均被预检拦截，绝不伪报告成功或解除启动保护
   const protoBase = { replaceCode: "23306047" };
   const inheritedOnly = Object.assign(Object.create(protoBase), { code: "23286514", priority: 1 });
   const ownOverInherited = Object.assign(Object.create(protoBase), {
@@ -2083,7 +2022,6 @@ test("原型继承 replaceCode 清空时拒绝伪删除并保持启动保护，�
   assert.equal(ownOverInherited.replaceCode, "OWN_TEMP");
   window.cancelCourseEditUI();
 
-  // 2. 添加入口与无初始 priority 课程行内编辑处于 badInput=true 时：经历周期巡检重建与手动重建后仍持续拒绝提交，直到重新输入有效值或明确清空
   window.grab.config.setCourses([{ code: "NO_PRIO_BAD" }]);
   let ui = mustGet(document, "courseGrabberUI");
   ui.querySelector("#cg-course-code").value = "BAD_AFTER_REBUILD";
@@ -2091,7 +2029,6 @@ test("原型继承 replaceCode 清空时拒绝伪删除并保持启动保护，�
   addPrio.value = "";
   addPrio.validity.badInput = true;
 
-  // 移除一个节点并等待 1s 巡检自愈重建
   ui.querySelector("#cg-time-filter").parentElement.removeChild(ui.querySelector("#cg-time-filter"));
   await advanceTime(1000);
 
@@ -2101,14 +2038,12 @@ test("原型继承 replaceCode 清空时拒绝伪删除并保持启动保护，�
   assert.equal(alerts.length, prevAlerts + 1, "周期重建后 badInput 状态仍须拦截添加，不得静默默认 P1");
   assert.equal(window.grab.config.getCourses().length, 1);
 
-  // 重新输入有效正整数后可正常添加
   const healedAddPrio = ui.querySelector("#cg-course-priority");
   healedAddPrio.value = "4";
   if (typeof healedAddPrio.oninput === "function") healedAddPrio.oninput();
   ui.querySelector("#cg-add-course").click();
   assert.equal(window.grab.config.getCourses()[1].priority, 4);
 
-  // 无初始 priority 课程行内编辑 badInput + 手动 showGrabberUI() 重建
   assert.equal(window.editCourseUI(0), true);
   const editPrio = mustGet(document, "cg-edit-priority-0");
   editPrio.value = "";
@@ -2122,11 +2057,74 @@ test("原型继承 replaceCode 清空时拒绝伪删除并保持启动保护，�
   assert.equal(window.saveCourseEditUI(0), false, "手动重建后行内 badInput 仍须拒绝保存");
   assert.equal(window.grab.config.getCourses()[0].teacherFilter, undefined);
 
-  // 用户明确清空（触发 oninput 且 badInput=false）后可正常保存且保持无 priority
   const healedEditPrio = mustGet(document, "cg-edit-priority-0");
-  healedEditPrio.value = "";
-  healedEditPrio.oninput();
+  assert.match(healedEditPrio.placeholder, /上次输入无效/);
+  healedEditPrio.onkeydown({ key: "Backspace" });
   assert.equal(window.saveCourseEditUI(0), true);
   assert.equal("priority" in window.grab.config.getCourses()[0], false);
   assert.deepEqual(Array.from(window.grab.config.getCourses()[0].teacherFilter), ["白教授"]);
+});
+
+test("运行/定时/冷却期拦截 setCourses 保住活跃过滤条件，且 grab.schedule 拒绝过去时间与空队列并保护原定时", async () => {
+  const { window, document, advanceTime, getNowMs, mountTeachingClassRow, mountSelectedCourseRow } =
+    createInteractiveHarness();
+  const { selectBtn } = mountTeachingClassRow({
+    courseCode: "COURSE_A",
+    teacherText: "李教授",
+  });
+  const { dropBtn } = mountSelectedCourseRow({ courseCode: "23306047" });
+
+  window.grab.config.setCourses([]);
+  const future5s = formatLocalDateTime(getNowMs() + 5000);
+  assert.equal(window.grab.schedule(future5s), false, "空课程列表禁止设定定时");
+  assert.equal(mustGet(document, "cg-add-course").disabled, false);
+
+  window.grab.config.setCourses([
+    { code: "COURSE_A", priority: 1, teacherFilter: ["王教授"], replaceCode: "23306047" },
+  ]);
+  const pastStr = formatLocalDateTime(getNowMs() - 5000);
+  assert.equal(window.grab.schedule(pastStr), false, "过去时间必须拒绝返回 false");
+  assert.equal(window.grab.schedule(null), false, "null 时间必须拒绝返回 false");
+  assert.equal(window.grab.schedule("   "), false, "空字符串时间必须拒绝返回 false");
+  await advanceTime(300);
+  assert.equal(window.grab.status().status.isRunning, false);
+  assert.equal(dropBtn.clickCount, 0, "过去时间被拒后不得在 100ms 触发换课退选");
+
+  const validFuture = formatLocalDateTime(getNowMs() + 3000);
+  assert.equal(window.grab.schedule(validFuture), true);
+  assert.equal(
+    window.grab.config.setCourses([{ code: "COURSE_B", priority: 1 }]),
+    false,
+    "定时待命期间禁止通过 setCourses 替换课程",
+  );
+  assert.equal(window.grab.config.getCourses()[0].code, "COURSE_A");
+  assert.equal(window.grab.schedule(pastStr), false, "过去时间改期失败不得覆盖原合法定时");
+  assert.equal(window.grab.schedule("invalid-date"), false);
+  assert.equal(mustGet(document, "cg-schedule-btn").textContent, "⏰ 撤回");
+  assert.equal(mustGet(document, "cg-schedule-time").value, validFuture);
+
+  await advanceTime(500);
+  assert.equal(window.grab.status().status.isRunning, false, "无效改期后未到原定时间不得提前启动");
+
+  await advanceTime(2700);
+  assert.equal(window.grab.status().status.isRunning, true, "原合法未来定时按期正常启动");
+  assert.equal(selectBtn.clickCount, 0);
+  assert.equal(dropBtn.clickCount, 0);
+
+  assert.equal(
+    window.grab.config.setCourses([{ code: "COURSE_B", priority: 1 }]),
+    false,
+    "抢课运行中禁止 setCourses 造成面板与 activeCourses 分离",
+  );
+  assert.match(mustGet(document, "cg-course-list").textContent, /COURSE_A/);
+  assert.doesNotMatch(mustGet(document, "cg-course-list").textContent, /COURSE_B/);
+  await advanceTime(2200);
+  assert.equal(selectBtn.clickCount, 0, "COURSE_A 的教师过滤在运行期保持生效，绝不误选李教授教学班");
+  assert.equal(dropBtn.clickCount, 0);
+
+  assert.equal(window.grab.schedule(formatLocalDateTime(getNowMs() + 5000)), false);
+  window.grab.stop();
+  window.grab.config.setCourses([{ code: "COURSE_B", priority: 1 }]);
+  assert.equal(window.grab.config.getCourses()[0].code, "COURSE_B");
+  assert.match(mustGet(document, "cg-course-list").textContent, /COURSE_B/);
 });

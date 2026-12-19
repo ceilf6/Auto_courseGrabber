@@ -2853,6 +2853,9 @@
     if (codeEl) codeEl.value = draft.code;
     if (prioEl) prioEl.value = draft.priority;
     addPriorityBadInput = Boolean(draft.priorityBadInput);
+    if (prioEl && addPriorityBadInput) {
+      prioEl.placeholder = "上次输入无效，请重输";
+    }
     if (timeEl) timeEl.value = draft.time;
     if (teacherEl) teacherEl.value = draft.teacher;
     if (replaceEl) replaceEl.value = draft.replace;
@@ -4177,6 +4180,17 @@
       if (el) {
         el.onkeydown = (e) => {
           if (
+            inputId === "cg-course-priority" &&
+            e &&
+            (e.key === "Backspace" || e.key === "Delete") &&
+            !hasBadNumberInput(el) &&
+            String(el.value || "") === ""
+          ) {
+            addPriorityBadInput = false;
+            el.placeholder = "";
+            return;
+          }
+          if (
             e &&
             e.key === "Enter" &&
             !e.isComposing &&
@@ -4189,6 +4203,7 @@
         if (inputId === "cg-course-priority") {
           el.oninput = () => {
             addPriorityBadInput = hasBadNumberInput(el);
+            if (!addPriorityBadInput) el.placeholder = "";
           };
         } else if (inputId !== "cg-course-code") {
           el.oninput = updateFilterDraftBadge;
@@ -4409,10 +4424,28 @@
       const mInput = getPanelEl(`cg-edit-teacher-${idx}`);
       if (pInput) {
         pInput.value = editingDraft.priority;
+        if (editingDraft.priorityBadInput) {
+          pInput.placeholder = "上次输入无效，请重输";
+        }
+        pInput.onkeydown = (e) => {
+          if (
+            e &&
+            (e.key === "Backspace" || e.key === "Delete") &&
+            !hasBadNumberInput(pInput) &&
+            String(pInput.value || "") === "" &&
+            editingDraft
+          ) {
+            editingDraft.priorityBadInput = false;
+            pInput.placeholder = "正整数(≥1)";
+          }
+        };
         pInput.oninput = () => {
           if (editingDraft) {
             editingDraft.priority = String(pInput.value || "");
             editingDraft.priorityBadInput = hasBadNumberInput(pInput);
+            if (!editingDraft.priorityBadInput) {
+              pInput.placeholder = "正整数(≥1)";
+            }
           }
         };
       }
@@ -5169,7 +5202,7 @@
         );
         return fallbackReturn;
       }
-      if (typeof guardFn === "function" && guardFn() === false) {
+      if (typeof guardFn === "function" && guardFn(...args) === false) {
         return fallbackReturn;
       }
       return rawFn.apply(this, args);
@@ -5210,7 +5243,36 @@
       wrapInstanceMethod(window.grab, "addCourse", false);
       wrapInstanceMethod(window.grab, "removeCourse", false);
       if (window.grab.config) {
-        wrapInstanceMethod(window.grab.config, "setCourses", false);
+        wrapInstanceMethod(
+          window.grab.config,
+          "setCourses",
+          false,
+          (courses) => {
+            if (
+              isRunning ||
+              isScheduled ||
+              Date.now() < getEffectiveCooldownUntil()
+            ) {
+              log(
+                "⚠️ 抢课运行、定时待命或在途选退课收尾期间禁止通过 setCourses 批量替换课程，请先停止或撤回后再修改",
+                "warning",
+              );
+              return false;
+            }
+            if (!Array.isArray(courses)) {
+              log("⚠️ setCourses 参数必须为课程数组", "warning");
+              return false;
+            }
+            if (
+              Object.isFrozen(TARGET_COURSES) ||
+              Object.isSealed(TARGET_COURSES)
+            ) {
+              log("⚠️ 当前课程列表为只读或密封状态，无法批量替换课程", "warning");
+              return false;
+            }
+            return true;
+          },
+        );
       }
 
       window.grab.schedule = function (timeString) {
@@ -5218,6 +5280,16 @@
           console.warn(
             "[抢课脚本] 该 grab.schedule 引用属于已被替换的旧脚本实例，操作已忽略",
           );
+          return false;
+        }
+        if (
+          timeString == null ||
+          (typeof timeString === "string" && !timeString.trim()) ||
+          (typeof timeString !== "string" &&
+            typeof timeString !== "number" &&
+            !(timeString instanceof Date))
+        ) {
+          log('❌ 时间格式错误！请使用如: "2025-12-19 14:00:00"', "error");
           return false;
         }
         const targetTime = new Date(timeString);
@@ -5254,6 +5326,23 @@
         "⚠️ 当前有正在编辑但尚未保存的课程，请先保存或返回后再设定定时开抢",
         "warning",
       );
+      return false;
+    }
+    if (isRunning) {
+      log("⚠️ 当前已在抢课运行中，请先停止抢课后再设定定时开抢", "warning");
+      return false;
+    }
+    if (
+      !targetTime ||
+      typeof targetTime.getTime !== "function" ||
+      isNaN(targetTime.getTime()) ||
+      targetTime <= new Date()
+    ) {
+      log("⚠️ 开抢时间必须大于当前时间！", "warning");
+      return false;
+    }
+    if (!Array.isArray(TARGET_COURSES) || TARGET_COURSES.length === 0) {
+      log("⚠️ 请先添加至少一门目标课程后再设定定时开抢！", "warning");
       return false;
     }
 
