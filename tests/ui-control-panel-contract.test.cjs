@@ -1943,13 +1943,50 @@ test("拦截空白 replaceCode 与字符串过滤器、自定义 start 继承筛
  listRef.push({ code: "23286701", teacherFilter: "非法字符串" });
  assert.equal(window.grab.schedule(formatLocalDateTime(getNowMs() + 5000)), false);
  assert.equal(window.grab.start(), false);
+ assert.equal(window.grab.start(["23286701"]), false);
+ assert.equal(window.grab.start([{ code: "23286701", priority: 2 }]), false);
  assert.equal(window.grab.status().status.isRunning, false);
  listRef.pop();
  listRef.push({ code: "23286702", replaceCode: "   " });
  assert.equal(window.grab.schedule(formatLocalDateTime(getNowMs() + 5000)), false);
  assert.equal(window.grab.start(), false);
+ assert.equal(window.grab.start(["23286702"]), false);
+ assert.equal(window.grab.start([{ code: "23286702", priority: 2 }]), false);
  assert.equal(dropBtn.clickCount, 0);
  listRef.pop();
+
+ const protoFiltered = Object.assign(Object.create({ teacherFilter: ["王教授"] }), {
+  code: "23286514",
+  priority: 1,
+  replaceCode: "23306047",
+ });
+ window.grab.config.setCourses([
+  protoFiltered,
+  { code: "23286599", priority: 2, replaceCode: "23306047" },
+ ]);
+ window.grab.start([{ code: "23286514", priority: 2 }]);
+ assert.equal(window.grab.status().status.isRunning, true);
+ await advanceTime(1200);
+ assert.equal(s14.clickCount, 0);
+ assert.equal(dropBtn.clickCount, 0);
+ window.grab.stop();
+ assert.equal(window.grab.config.getCourses()[0].priority, 1);
+
+ window.grab.start([{ code: "23286599", replaceCode: "" }]);
+ assert.equal(window.grab.status().status.isRunning, true);
+ assert.equal(s99.clickCount, 1);
+ assert.equal(dropBtn.clickCount, 0);
+ window.grab.stop();
+ assert.equal(window.grab.config.getCourses()[1].replaceCode, "23306047");
+ await advanceTime(5500);
+
+ window.grab.start([{ code: "23286599", replaceCode: null }]);
+ assert.equal(window.grab.status().status.isRunning, true);
+ assert.equal(s99.clickCount, 2);
+ assert.equal(dropBtn.clickCount, 0);
+ window.grab.stop();
+ assert.equal(window.grab.config.getCourses()[1].replaceCode, "23306047");
+ await advanceTime(5500);
 
  listRef.push(" 23286703 ");
  assert.equal(window.grab.schedule(formatLocalDateTime(getNowMs() + 5000)), true);
