@@ -4106,7 +4106,13 @@
         return;
       }
 
-      if (TARGET_COURSES.some((c) => c.code === code)) {
+      if (
+        TARGET_COURSES.some((c) => {
+          const cCode =
+            typeof c === "string" ? c : c && typeof c === "object" ? c.code : "";
+          return typeof cCode === "string" && cCode.trim() === code;
+        })
+      ) {
         alert("该课程已存在！");
         return;
       }
@@ -5212,6 +5218,62 @@
     obj[key] = wrapped;
   }
 
+  function validateAndNormalizeCourses(courses) {
+    if (!Array.isArray(courses)) {
+      log("⚠️ 课程列表参数必须为数组", "warning");
+      return null;
+    }
+    const normalized = [];
+    const seenCodes = new Set();
+    for (let i = 0; i < courses.length; i++) {
+      const item = courses[i];
+      if (typeof item === "string") {
+        const trimmed = item.trim();
+        if (!trimmed) {
+          log("⚠️ 课程配置中包含空白课程号，已拒绝写入", "warning");
+          return null;
+        }
+        if (seenCodes.has(trimmed)) {
+          log(`⚠️ 课程配置中包含重复课程号: ${trimmed}，已拒绝写入`, "warning");
+          return null;
+        }
+        seenCodes.add(trimmed);
+        normalized.push({ code: trimmed });
+        continue;
+      }
+      if (!item || typeof item !== "object" || Array.isArray(item)) {
+        log("⚠️ 课程配置项必须为包含非空 code 的对象或课程号字符串", "warning");
+        return null;
+      }
+      const rawCode = item.code;
+      if (typeof rawCode !== "string" || !rawCode.trim()) {
+        log("⚠️ 课程配置中包含空或非字符串的 code，已拒绝写入", "warning");
+        return null;
+      }
+      const trimmed = rawCode.trim();
+      if (seenCodes.has(trimmed)) {
+        log(`⚠️ 课程配置中包含重复课程号: ${trimmed}，已拒绝写入`, "warning");
+        return null;
+      }
+      if (
+        rawCode !== trimmed &&
+        !canApplyCourseMutations(item, [{ key: "code", op: "set" }])
+      ) {
+        log(`⚠️ 只读课程对象包含首尾空白课号 (${rawCode})，已拒绝写入`, "warning");
+        return null;
+      }
+      seenCodes.add(trimmed);
+      normalized.push(item);
+    }
+    for (let i = 0; i < normalized.length; i++) {
+      const entry = normalized[i];
+      if (typeof entry.code === "string" && entry.code !== entry.code.trim()) {
+        entry.code = entry.code.trim();
+      }
+    }
+    return normalized;
+  }
+
   function interceptLogs() {
     if (!isCurrentInstanceActive()) {
       return;
@@ -5220,27 +5282,121 @@
     window.log = log;
 
     if (window.grab) {
-      wrapInstanceMethod(window.grab, "start", false, () => {
-        if (editingCourseIndex !== null) {
-          log(
-            "⚠️ 当前有正在编辑但尚未保存的课程，请先保存或返回后再启动抢课",
-            "warning",
-          );
-          return false;
+      if (typeof window.grab.start === "function") {
+        const rawStart =
+          window.grab.start._cgRawFn ||
+          window.grab.start._cgRawStart ||
+          window.grab.start;
+        if (window.grab.start._cgGuardInstanceId !== currentInstanceId) {
+          const wrappedStart = function (customCourses = null) {
+            if (!isCurrentInstanceActive()) {
+              console.warn(
+                "[抢课脚本] 该 grab.start 引用属于已被替换的旧脚本实例，操作已忽略",
+              );
+              return false;
+            }
+            if (editingCourseIndex !== null) {
+              log(
+                "⚠️ 当前有正在编辑但尚未保存的课程，请先保存或返回后再启动抢课",
+                "warning",
+              );
+              return false;
+            }
+            const cooldownRemainMs = getEffectiveCooldownUntil() - Date.now();
+            if (cooldownRemainMs > 0) {
+              const remainSec = Math.max(1, Math.ceil(cooldownRemainMs / 1000));
+              log(
+                `⏳ 仍有在途选退课操作正在收尾冷却（约剩 ${remainSec}s），请稍候再启动抢课`,
+                "warning",
+              );
+              return false;
+            }
+            if (!isRunning) {
+              if (customCourses !== null && customCourses !== undefined) {
+                if (isScheduled) {
+                  log(
+                    "⚠️ 定时待命期间禁止传入新课程列表直接覆盖启动，请先撤回定时",
+                    "warning",
+                  );
+                  return false;
+                }
+                if (!Object.isExtensible(TARGET_COURSES)) {
+                  log("⚠️ 当前课程列表为只读或不可扩展状态，无法覆盖启动", "warning");
+                  return false;
+                }
+                const normalizedCustom =
+                  validateAndNormalizeCourses(customCourses);
+                if (!normalizedCustom || normalizedCustom.length === 0) {
+                  if (normalizedCustom && normalizedCustom.length === 0) {
+                    log("⚠️ 传入的课程列表不能为空！", "warning");
+                  }
+                  return false;
+                }
+                TARGET_COURSES.length = 0;
+                TARGET_COURSES.push(...normalizedCustom);
+                return rawStart.call(this);
+              }
+              if (
+                Array.isArray(TARGET_COURSES) &&
+                TARGET_COURSES.length > 0 &&
+                !validateAndNormalizeCourses(TARGET_COURSES)
+              ) {
+                return false;
+              }
+            }
+            return rawStart.call(this, customCourses);
+          };
+          wrappedStart._cgRawFn = rawStart;
+          wrappedStart._cgGuardInstanceId = currentInstanceId;
+          window.grab.start = wrappedStart;
         }
-        const cooldownRemainMs = getEffectiveCooldownUntil() - Date.now();
-        if (cooldownRemainMs > 0) {
-          const remainSec = Math.max(1, Math.ceil(cooldownRemainMs / 1000));
-          log(
-            `⏳ 仍有在途选退课操作正在收尾冷却（约剩 ${remainSec}s），请稍候再启动抢课`,
-            "warning",
-          );
-          return false;
-        }
-        return true;
-      });
+      }
       wrapInstanceMethod(window.grab, "debug", []);
-      wrapInstanceMethod(window.grab, "addCourse", false);
+      if (typeof window.grab.addCourse === "function") {
+        const rawAddCourse =
+          window.grab.addCourse._cgRawFn || window.grab.addCourse;
+        if (window.grab.addCourse._cgGuardInstanceId !== currentInstanceId) {
+          const wrappedAddCourse = function (courseCode, priority = 999) {
+            if (!isCurrentInstanceActive()) {
+              console.warn(
+                "[抢课脚本] 该 grab.addCourse 引用属于已被替换的旧脚本实例，操作已忽略",
+              );
+              return false;
+            }
+            if (typeof courseCode !== "string" || !courseCode.trim()) {
+              log("⚠️ 课程号必须为非空字符串！", "warning");
+              return false;
+            }
+            const trimmedCode = courseCode.trim();
+            if (!Object.isExtensible(TARGET_COURSES)) {
+              log("⚠️ 当前课程列表为只读或不可扩展状态，无法添加课程", "warning");
+              return false;
+            }
+            const existsInList =
+              Array.isArray(TARGET_COURSES) &&
+              TARGET_COURSES.some((c) => {
+                const cCode =
+                  typeof c === "string"
+                    ? c
+                    : c && typeof c === "object"
+                      ? c.code
+                      : "";
+                return typeof cCode === "string" && cCode.trim() === trimmedCode;
+              });
+            if ((isRunning && activeCourses.has(trimmedCode)) || existsInList) {
+              log(`课程 ${trimmedCode} 已在监控列表中`, "warning");
+              return false;
+            }
+            if (!isRunning && activeCourses.has(trimmedCode)) {
+              activeCourses.delete(trimmedCode);
+            }
+            return rawAddCourse.call(this, trimmedCode, priority);
+          };
+          wrappedAddCourse._cgRawFn = rawAddCourse;
+          wrappedAddCourse._cgGuardInstanceId = currentInstanceId;
+          window.grab.addCourse = wrappedAddCourse;
+        }
+      }
       wrapInstanceMethod(window.grab, "removeCourse", false);
       if (
         window.grab.config &&
@@ -5270,19 +5426,18 @@
               );
               return false;
             }
-            if (!Array.isArray(courses)) {
-              log("⚠️ setCourses 参数必须为课程数组", "warning");
+            if (!Object.isExtensible(TARGET_COURSES)) {
+              log(
+                "⚠️ 当前课程列表为只读、密封或不可扩展状态，无法批量替换课程",
+                "warning",
+              );
               return false;
             }
-            if (
-              Object.isFrozen(TARGET_COURSES) ||
-              Object.isSealed(TARGET_COURSES)
-            ) {
-              log("⚠️ 当前课程列表为只读或密封状态，无法批量替换课程", "warning");
+            const normalized = validateAndNormalizeCourses(courses);
+            if (!normalized) {
               return false;
             }
-            const clonedCourses = Array.from(courses);
-            rawSetCourses.call(this, clonedCourses);
+            rawSetCourses.call(this, normalized);
             return true;
           };
           wrappedSetCourses._cgRawFn = rawSetCourses;
@@ -5359,6 +5514,9 @@
     }
     if (!Array.isArray(TARGET_COURSES) || TARGET_COURSES.length === 0) {
       log("⚠️ 请先添加至少一门目标课程后再设定定时开抢！", "warning");
+      return false;
+    }
+    if (!validateAndNormalizeCourses(TARGET_COURSES)) {
       return false;
     }
 
