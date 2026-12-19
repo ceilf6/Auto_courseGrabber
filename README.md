@@ -270,9 +270,9 @@ grab.debug('23286514')                  // 调试指定课程
 grab.schedule('2026-12-19 14:00:00')   // 定时开抢
 grab.cancelSchedule()                   // 取消定时
 
-// 配置管理
+// 配置管理（运行或定时期间请勿直接原地修改 getCourses() 数组；运行期动态增删请使用 grab.addCourse / grab.removeCourse）
 grab.config.getCourses()                // 获取课程列表
-grab.config.setCourses([...])           // 批量替换课程列表
+grab.config.setCourses([...])           // 待机状态下批量替换课程列表
 grab.config.showFilters()               // 查看过滤器配置
 grab.config.getInterval()               // 获取检查间隔
 grab.config.getConcurrentMode()         // 获取并发模式状态

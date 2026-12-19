@@ -5242,12 +5242,23 @@
       wrapInstanceMethod(window.grab, "debug", []);
       wrapInstanceMethod(window.grab, "addCourse", false);
       wrapInstanceMethod(window.grab, "removeCourse", false);
-      if (window.grab.config) {
-        wrapInstanceMethod(
-          window.grab.config,
-          "setCourses",
-          false,
-          (courses) => {
+      if (
+        window.grab.config &&
+        typeof window.grab.config.setCourses === "function"
+      ) {
+        const rawSetCourses =
+          window.grab.config.setCourses._cgRawFn ||
+          window.grab.config.setCourses;
+        if (
+          window.grab.config.setCourses._cgGuardInstanceId !== currentInstanceId
+        ) {
+          const wrappedSetCourses = function (courses) {
+            if (!isCurrentInstanceActive()) {
+              console.warn(
+                "[抢课脚本] 该 grab.config.setCourses 引用属于已被替换的旧脚本实例，操作已忽略",
+              );
+              return false;
+            }
             if (
               isRunning ||
               isScheduled ||
@@ -5270,9 +5281,14 @@
               log("⚠️ 当前课程列表为只读或密封状态，无法批量替换课程", "warning");
               return false;
             }
+            const clonedCourses = Array.from(courses);
+            rawSetCourses.call(this, clonedCourses);
             return true;
-          },
-        );
+          };
+          wrappedSetCourses._cgRawFn = rawSetCourses;
+          wrappedSetCourses._cgGuardInstanceId = currentInstanceId;
+          window.grab.config.setCourses = wrappedSetCourses;
+        }
       }
 
       window.grab.schedule = function (timeString) {

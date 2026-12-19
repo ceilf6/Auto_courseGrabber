@@ -2065,23 +2065,45 @@ test("原型继承 replaceCode 清空时拒绝伪删除并保持启动保护，�
   assert.deepEqual(Array.from(window.grab.config.getCourses()[0].teacherFilter), ["白教授"]);
 });
 
-test("运行/定时/冷却期拦截 setCourses 保住活跃过滤条件，且 grab.schedule 拒绝过去时间与空队列并保护原定时", async () => {
+test("运行/定时/冷却期拦截 setCourses 保住活跃过滤条件、同引用回传不丢课，且 grab.schedule 拒绝过去时间与空队列", async () => {
   const { window, document, advanceTime, getNowMs, mountTeachingClassRow, mountSelectedCourseRow } =
     createInteractiveHarness();
   const { selectBtn } = mountTeachingClassRow({
-    courseCode: "COURSE_A",
-    teacherText: "李教授",
+    courseCode: "23286514",
+    teacher: "【李四】教授",
+  });
+  const { selectBtn: matchSelectBtn } = mountTeachingClassRow({
+    courseCode: "23286599",
+    teacher: "【王五】教授",
   });
   const { dropBtn } = mountSelectedCourseRow({ courseCode: "23306047" });
 
-  window.grab.config.setCourses([]);
+  assert.equal(window.grab.config.setCourses([]), true);
   const future5s = formatLocalDateTime(getNowMs() + 5000);
   assert.equal(window.grab.schedule(future5s), false, "空课程列表禁止设定定时");
   assert.equal(mustGet(document, "cg-add-course").disabled, false);
 
-  window.grab.config.setCourses([
-    { code: "COURSE_A", priority: 1, teacherFilter: ["王教授"], replaceCode: "23306047" },
-  ]);
+  assert.equal(
+    window.grab.config.setCourses([
+      {
+        code: "23286514",
+        priority: 1,
+        timeFilter: ["星期一"],
+        teacherFilter: ["王教授"],
+        replaceCode: "23306047",
+      },
+    ]),
+    true,
+  );
+  const sameRefList = window.grab.config.getCourses();
+  sameRefList[0].priority = 3;
+  assert.equal(window.grab.config.setCourses(sameRefList), true, "getCourses() 同引用回传必须成功且不清空列表");
+  assert.equal(window.grab.config.getCourses().length, 1);
+  assert.equal(window.grab.config.getCourses()[0].code, "23286514");
+  assert.equal(window.grab.config.getCourses()[0].priority, 3);
+  assert.equal(window.grab.config.getCourses()[0].replaceCode, "23306047");
+  assert.deepEqual(Array.from(window.grab.config.getCourses()[0].teacherFilter), ["王教授"]);
+
   const pastStr = formatLocalDateTime(getNowMs() - 5000);
   assert.equal(window.grab.schedule(pastStr), false, "过去时间必须拒绝返回 false");
   assert.equal(window.grab.schedule(null), false, "null 时间必须拒绝返回 false");
@@ -2093,11 +2115,11 @@ test("运行/定时/冷却期拦截 setCourses 保住活跃过滤条件，且 gr
   const validFuture = formatLocalDateTime(getNowMs() + 3000);
   assert.equal(window.grab.schedule(validFuture), true);
   assert.equal(
-    window.grab.config.setCourses([{ code: "COURSE_B", priority: 1 }]),
+    window.grab.config.setCourses([{ code: "23286599", priority: 1 }]),
     false,
     "定时待命期间禁止通过 setCourses 替换课程",
   );
-  assert.equal(window.grab.config.getCourses()[0].code, "COURSE_A");
+  assert.equal(window.grab.config.getCourses()[0].code, "23286514");
   assert.equal(window.grab.schedule(pastStr), false, "过去时间改期失败不得覆盖原合法定时");
   assert.equal(window.grab.schedule("invalid-date"), false);
   assert.equal(mustGet(document, "cg-schedule-btn").textContent, "⏰ 撤回");
@@ -2108,23 +2130,43 @@ test("运行/定时/冷却期拦截 setCourses 保住活跃过滤条件，且 gr
 
   await advanceTime(2700);
   assert.equal(window.grab.status().status.isRunning, true, "原合法未来定时按期正常启动");
+  const dbg = window.grab.debug("23286514");
+  assert.equal(dbg.length, 1, "必须真实匹配到 23286514 的教学班行");
+  assert.equal(dbg[0].hasCapacity, true);
+  assert.equal(dbg[0].filterMatch, false, "教学班教师为李四，被王教授过滤规则准确拦截");
   assert.equal(selectBtn.clickCount, 0);
   assert.equal(dropBtn.clickCount, 0);
 
   assert.equal(
-    window.grab.config.setCourses([{ code: "COURSE_B", priority: 1 }]),
+    window.grab.config.setCourses([{ code: "23286599", priority: 1 }]),
     false,
     "抢课运行中禁止 setCourses 造成面板与 activeCourses 分离",
   );
-  assert.match(mustGet(document, "cg-course-list").textContent, /COURSE_A/);
-  assert.doesNotMatch(mustGet(document, "cg-course-list").textContent, /COURSE_B/);
+  assert.match(mustGet(document, "cg-course-list").textContent, /23286514/);
+  assert.doesNotMatch(mustGet(document, "cg-course-list").textContent, /23286599/);
   await advanceTime(2200);
-  assert.equal(selectBtn.clickCount, 0, "COURSE_A 的教师过滤在运行期保持生效，绝不误选李教授教学班");
+  assert.equal(selectBtn.clickCount, 0, "23286514 的教师过滤在运行期保持生效，绝不误选李四教学班");
   assert.equal(dropBtn.clickCount, 0);
 
   assert.equal(window.grab.schedule(formatLocalDateTime(getNowMs() + 5000)), false);
   window.grab.stop();
-  window.grab.config.setCourses([{ code: "COURSE_B", priority: 1 }]);
-  assert.equal(window.grab.config.getCourses()[0].code, "COURSE_B");
-  assert.match(mustGet(document, "cg-course-list").textContent, /COURSE_B/);
+
+  assert.equal(window.grab.config.setCourses([{ code: "23286599", priority: 1 }]), true);
+  window.grab.start();
+  assert.equal(matchSelectBtn.clickCount, 1, "23286599 真实命中并点击选课，进入在途收尾冷却窗口");
+  window.grab.stop();
+  assert.equal(
+    window.grab.config.setCourses([{ code: "23286600", priority: 1 }]),
+    false,
+    "在途选课收尾冷却未结束前必须拒绝 setCourses",
+  );
+  assert.equal(window.grab.config.getCourses()[0].code, "23286599");
+  await advanceTime(5500);
+  assert.equal(
+    window.grab.config.setCourses([{ code: "23286600", priority: 1 }]),
+    true,
+    "收尾冷却结束后恢复允许 setCourses",
+  );
+  assert.equal(window.grab.config.getCourses()[0].code, "23286600");
+  assert.match(mustGet(document, "cg-course-list").textContent, /23286600/);
 });
