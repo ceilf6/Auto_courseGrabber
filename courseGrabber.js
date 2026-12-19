@@ -2346,6 +2346,10 @@
   let editingInputEls = null;
   let corePanelEls = null;
   let coreHeaderEl = null;
+  let currentPanelRoot = null;
+  let currentStyleEl = null;
+  let isCreatingUI = false;
+  const __CG_UI_RESIZE_KEY__ = "__AUTO_COURSE_GRABBER_UI_RESIZE_HANDLER__";
 
   const CORE_PANEL_IDS = [
     "cg-close-btn",
@@ -2633,11 +2637,39 @@
     return true;
   }
 
+  function getActivePanelRoot() {
+    if (
+      currentPanelRoot &&
+      currentPanelRoot._cgInstanceId === currentInstanceId
+    ) {
+      if (
+        !document.body ||
+        !(
+          "parentElement" in currentPanelRoot ||
+          typeof document.body.contains === "function"
+        ) ||
+        isNodeInsideUI(document.body, currentPanelRoot)
+      ) {
+        return currentPanelRoot;
+      }
+    }
+    return null;
+  }
+
+  function getPanelEl(id, rootOverride) {
+    const root = rootOverride || getActivePanelRoot();
+    if (!root) return null;
+    if ("parentElement" in root && typeof root.querySelector === "function") {
+      return root.querySelector(`#${id}`);
+    }
+    return document.getElementById(id);
+  }
+
   function captureCorePanelRefs(ui) {
     const map = {};
     for (let i = 0; i < CORE_PANEL_IDS.length; i++) {
       const id = CORE_PANEL_IDS[i];
-      map[id] = document.getElementById(id);
+      map[id] = getPanelEl(id, ui);
     }
     corePanelEls = map;
     coreHeaderEl =
@@ -2647,7 +2679,12 @@
   }
 
   function isCorePanelDOMIntact(ui) {
-    if (!ui || ui._cgInstanceId !== currentInstanceId || !corePanelEls) {
+    if (
+      !ui ||
+      ui !== currentPanelRoot ||
+      ui._cgInstanceId !== currentInstanceId ||
+      !corePanelEls
+    ) {
       return false;
     }
     if (
@@ -2657,7 +2694,13 @@
     ) {
       return false;
     }
-    if (!document.getElementById("courseGrabberUIStyle")) {
+    const styleIntact = currentStyleEl
+      ? "parentElement" in currentStyleEl ||
+        (document.head && typeof document.head.contains === "function")
+        ? isNodeInsideUI(document.head, currentStyleEl)
+        : true
+      : false;
+    if (!styleIntact) {
       return false;
     }
     if (
@@ -2669,7 +2712,7 @@
     }
     for (let i = 0; i < CORE_PANEL_IDS.length; i++) {
       const id = CORE_PANEL_IDS[i];
-      const el = document.getElementById(id);
+      const el = getPanelEl(id, ui);
       if (!el || el !== corePanelEls[id] || !isNodeInsideUI(ui, el)) {
         return false;
       }
@@ -2693,7 +2736,7 @@
   }
 
   function syncScheduleInputValue(dateObj) {
-    const scheduleInput = document.getElementById("cg-schedule-time");
+    const scheduleInput = getPanelEl("cg-schedule-time");
     if (!scheduleInput) return;
     const formatted = formatScheduleLocalInputValue(dateObj);
     if (formatted && scheduleInput.value !== formatted) {
@@ -2708,13 +2751,10 @@
     }
     const idx = editingCourseIndex;
     if (
-      document.getElementById(`cg-edit-priority-${idx}`) !==
-        editingInputEls.priority ||
-      document.getElementById(`cg-edit-replace-${idx}`) !==
-        editingInputEls.replace ||
-      document.getElementById(`cg-edit-time-${idx}`) !== editingInputEls.time ||
-      document.getElementById(`cg-edit-teacher-${idx}`) !==
-        editingInputEls.teacher
+      getPanelEl(`cg-edit-priority-${idx}`, ui) !== editingInputEls.priority ||
+      getPanelEl(`cg-edit-replace-${idx}`, ui) !== editingInputEls.replace ||
+      getPanelEl(`cg-edit-time-${idx}`, ui) !== editingInputEls.time ||
+      getPanelEl(`cg-edit-teacher-${idx}`, ui) !== editingInputEls.teacher
     ) {
       return false;
     }
@@ -2728,7 +2768,7 @@
       `cg-cancel-edit-${idx}`,
     ];
     for (let i = 0; i < editorIds.length; i++) {
-      const el = document.getElementById(editorIds[i]);
+      const el = getPanelEl(editorIds[i], ui);
       if (!isNodeInsideUI(ui, el)) {
         return false;
       }
@@ -2740,36 +2780,55 @@
     return isCorePanelDOMIntact(ui) && isInlineEditorDOMIntact(ui);
   }
 
+  function detachOwnedElement(el, fallbackStaleId) {
+    if (!el) return;
+    if (el.parentElement && typeof el.parentElement.removeChild === "function") {
+      el.parentElement.removeChild(el);
+    } else {
+      if (fallbackStaleId) el.id = fallbackStaleId;
+      if (el.style) el.style.display = "none";
+    }
+  }
+
   // 创建UI控制面板
   function createUI() {
-    if (!isCurrentInstanceActive()) {
+    if (!isCurrentInstanceActive() || isCreatingUI) {
       return;
     }
 
-    const existingUi = document.getElementById("courseGrabberUI");
-    if (existingUi) {
-      if (isPanelDOMIntact(existingUi)) {
-        return;
+    const activeUi = getActivePanelRoot();
+    if (activeUi && isPanelDOMIntact(activeUi)) {
+      return;
+    }
+
+    isCreatingUI = true;
+    try {
+      if (currentPanelRoot) {
+        detachOwnedElement(currentPanelRoot, "courseGrabberUI_stale");
+        currentPanelRoot = null;
       }
-      // 检测到重复粘贴的新脚本实例或同实例受损节点：移除旧面板并重新挂载完整节点与绑定
+      const staleCandidates =
+        typeof document.querySelectorAll === "function"
+          ? Array.from(document.querySelectorAll("#courseGrabberUI"))
+          : [document.getElementById("courseGrabberUI")];
+      for (let i = 0; i < staleCandidates.length; i++) {
+        const cand = staleCandidates[i];
+        if (cand && cand._cgInstanceId) {
+          detachOwnedElement(cand, "courseGrabberUI_stale");
+        }
+      }
+
+      if (currentStyleEl) {
+        detachOwnedElement(currentStyleEl, "");
+        currentStyleEl = null;
+      }
+      const existingStyle = document.getElementById("courseGrabberUIStyle");
       if (
-        existingUi.parentElement &&
-        typeof existingUi.parentElement.removeChild === "function"
+        existingStyle &&
+        (existingStyle._cgOwnedStyle || existingStyle.tagName === "STYLE")
       ) {
-        existingUi.parentElement.removeChild(existingUi);
-      } else {
-        existingUi.id = "courseGrabberUI_stale";
-        existingUi.style.display = "none";
+        detachOwnedElement(existingStyle, "");
       }
-    }
-    const existingStyle = document.getElementById("courseGrabberUIStyle");
-    if (
-      existingStyle &&
-      existingStyle.parentElement &&
-      typeof existingStyle.parentElement.removeChild === "function"
-    ) {
-      existingStyle.parentElement.removeChild(existingStyle);
-    }
     // 若宿主移除了旧面板后通过 showGrabberUI 重建：同步离树输入框草稿并核验快照，
     // 未发生外部篡改时完整恢复行内编辑草稿与启动保护锁，已篡改时告警并清理过期草稿
     if (editingCourseIndex !== null) {
@@ -2793,6 +2852,7 @@
     // 创建样式
     const style = document.createElement("style");
     style.id = "courseGrabberUIStyle";
+    style._cgOwnedStyle = true;
     style.textContent = `
             #courseGrabberUI {
                 --cg-ink: #071a2d;
@@ -3590,33 +3650,38 @@
         `;
 
     document.body.appendChild(ui);
-    captureCorePanelRefs(ui);
+      currentPanelRoot = ui;
+      currentStyleEl = style;
+      captureCorePanelRefs(ui);
 
-    // 添加拖拽功能
-    makeDraggable(ui);
+      // 添加拖拽功能
+      makeDraggable(ui);
 
-    // 劫持日志函数以显示在UI中
-    interceptLogs();
+      // 劫持日志函数以显示在UI中
+      interceptLogs();
 
-    // 绑定事件
-    bindUIEvents();
+      // 绑定事件
+      bindUIEvents();
 
-    // 回放挂载前或面板重建前缓存的日志条目，保持折叠引用指向新 DOM 节点
-    hydrateUILogs();
+      // 回放挂载前或面板重建前缓存的日志条目，保持折叠引用指向新 DOM 节点
+      hydrateUILogs();
 
-    // 若挂载前或重建前已设定定时任务，回填时间输入框以便直观查看
-    if (isScheduled && scheduledTime) {
-      syncScheduleInputValue(scheduledTime);
+      // 若挂载前或重建前已设定定时任务，回填时间输入框以便直观查看
+      if (isScheduled && scheduledTime) {
+        syncScheduleInputValue(scheduledTime);
+      }
+
+      // 初始化课程列表与状态指标
+      updateCourseList();
+      updateStatusDisplay();
+
+      console.log(
+        "%c✨ UI界面已加载！可拖动面板到任意位置",
+        "color: #43e97b; font-weight: bold; font-size: 14px;",
+      );
+    } finally {
+      isCreatingUI = false;
     }
-
-    // 初始化课程列表与状态指标
-    updateCourseList();
-    updateStatusDisplay();
-
-    console.log(
-      "%c✨ UI界面已加载！可拖动面板到任意位置",
-      "color: #43e97b; font-weight: bold; font-size: 14px;",
-    );
   }
 
   // 使UI可拖拽（带视口边界钳制、按钮点击保护与宿主事件无损恢复）
@@ -3665,15 +3730,32 @@
       element.style.right = "auto";
     };
 
+    const prevResize = __CG_GLOBAL__[__CG_UI_RESIZE_KEY__];
+    if (
+      typeof prevResize === "function" &&
+      typeof window !== "undefined" &&
+      typeof window.removeEventListener === "function"
+    ) {
+      window.removeEventListener("resize", prevResize);
+    }
     if (
       typeof window !== "undefined" &&
       typeof window.addEventListener === "function"
     ) {
-      window.addEventListener("resize", () => {
-        if (isCurrentInstanceActive() && typeof element._cgReclamp === "function") {
-          element._cgReclamp();
+      const onResize = () => {
+        if (!isCurrentInstanceActive()) {
+          if (typeof window.removeEventListener === "function") {
+            window.removeEventListener("resize", onResize);
+          }
+          return;
         }
-      });
+        const activeUi = getActivePanelRoot();
+        if (activeUi && typeof activeUi._cgReclamp === "function") {
+          activeUi._cgReclamp();
+        }
+      };
+      __CG_GLOBAL__[__CG_UI_RESIZE_KEY__] = onResize;
+      window.addEventListener("resize", onResize);
     }
 
     function dragMouseDown(e) {
@@ -3737,11 +3819,11 @@
   }
 
   function updateFilterDraftBadge() {
-    const badge = document.getElementById("cg-filter-draft-badge");
+    const badge = getPanelEl("cg-filter-draft-badge");
     if (!badge) return;
-    const tEl = document.getElementById("cg-time-filter");
-    const rEl = document.getElementById("cg-teacher-filter");
-    const pEl = document.getElementById("cg-replace-code");
+    const tEl = getPanelEl("cg-time-filter");
+    const rEl = getPanelEl("cg-teacher-filter");
+    const pEl = getPanelEl("cg-replace-code");
     let count = 0;
     if (tEl && String(tEl.value || "").trim()) count++;
     if (rEl && String(rEl.value || "").trim()) count++;
@@ -3761,7 +3843,7 @@
       return;
     }
 
-    const timeInput = document.getElementById("cg-schedule-time");
+    const timeInput = getPanelEl("cg-schedule-time");
     const timeValue = timeInput ? timeInput.value : "";
 
     if (!timeValue) {
@@ -3787,18 +3869,18 @@
 
   // 绑定UI事件
   function bindUIEvents() {
-    const closeBtn = document.getElementById("cg-close-btn");
+    const closeBtn = getPanelEl("cg-close-btn");
     if (closeBtn) {
       closeBtn.onclick = () => {
-        const ui = document.getElementById("courseGrabberUI");
+        const ui = getActivePanelRoot();
         if (ui) ui.style.display = "none";
       };
     }
 
-    const minimizeBtn = document.getElementById("cg-minimize-btn");
+    const minimizeBtn = getPanelEl("cg-minimize-btn");
     if (minimizeBtn) {
       minimizeBtn.onclick = () => {
-        const ui = document.getElementById("courseGrabberUI");
+        const ui = getActivePanelRoot();
         if (!ui) return;
         const nowMin = ui.classList.toggle("cg-minimized");
         minimizeBtn.textContent = ui.classList.contains("cg-minimized")
@@ -3810,7 +3892,7 @@
       };
     }
 
-    const clearLogBtn = document.getElementById("cg-clear-log-btn");
+    const clearLogBtn = getPanelEl("cg-clear-log-btn");
     if (clearLogBtn) {
       clearLogBtn.onclick = () => {
         clearUILogs();
@@ -3818,7 +3900,7 @@
     }
 
     // 添加课程
-    const addCourseBtn = document.getElementById("cg-add-course");
+    const addCourseBtn = getPanelEl("cg-add-course");
     const submitAddCourse = () => {
       if (editingCourseIndex !== null) {
         log(
@@ -3831,8 +3913,8 @@
         return;
       }
 
-      const codeEl = document.getElementById("cg-course-code");
-      const prioEl = document.getElementById("cg-course-priority");
+      const codeEl = getPanelEl("cg-course-code");
+      const prioEl = getPanelEl("cg-course-priority");
       const code = (codeEl ? codeEl.value : "").trim();
       const rawPrioInput = String(prioEl ? prioEl.value : "").trim();
       const priority = hasBadNumberInput(prioEl)
@@ -3857,9 +3939,9 @@
         return;
       }
 
-      const replaceCodeEl = document.getElementById("cg-replace-code");
-      const timeFilterEl = document.getElementById("cg-time-filter");
-      const teacherFilterEl = document.getElementById("cg-teacher-filter");
+      const replaceCodeEl = getPanelEl("cg-replace-code");
+      const timeFilterEl = getPanelEl("cg-time-filter");
+      const teacherFilterEl = getPanelEl("cg-teacher-filter");
 
       const replaceCode = (replaceCodeEl ? replaceCodeEl.value : "").trim();
       const timeFilterInput = (timeFilterEl ? timeFilterEl.value : "").trim();
@@ -3915,7 +3997,7 @@
       "cg-teacher-filter",
       "cg-replace-code",
     ]) {
-      const el = document.getElementById(inputId);
+      const el = getPanelEl(inputId);
       if (el) {
         el.onkeydown = (e) => {
           if (
@@ -3935,7 +4017,7 @@
     }
 
     // 开始抢课
-    const startBtn = document.getElementById("cg-start-btn");
+    const startBtn = getPanelEl("cg-start-btn");
     if (startBtn) {
       startBtn.onclick = () => {
         if (editingCourseIndex !== null) {
@@ -3967,7 +4049,7 @@
     }
 
     // 停止抢课
-    const stopBtn = document.getElementById("cg-stop-btn");
+    const stopBtn = getPanelEl("cg-stop-btn");
     if (stopBtn) {
       stopBtn.onclick = () => {
         window.grab.stop();
@@ -3976,7 +4058,7 @@
     }
 
     // 查看状态
-    const statusBtn = document.getElementById("cg-status-btn");
+    const statusBtn = getPanelEl("cg-status-btn");
     if (statusBtn) {
       statusBtn.onclick = () => {
         window.grab.status();
@@ -3984,7 +4066,7 @@
     }
 
     // 调试
-    const debugBtn = document.getElementById("cg-debug-btn");
+    const debugBtn = getPanelEl("cg-debug-btn");
     if (debugBtn) {
       debugBtn.onclick = () => {
         window.grab.debug();
@@ -3992,7 +4074,7 @@
     }
 
     // 定时开抢
-    const scheduleBtn = document.getElementById("cg-schedule-btn");
+    const scheduleBtn = getPanelEl("cg-schedule-btn");
     if (scheduleBtn) {
       scheduleBtn.onclick = handleScheduleSubmit;
     }
@@ -4006,14 +4088,14 @@
 
   // 更新课程列表显示（HTML 转义 + 可见文本零宽脱敏 + 表单原值分离）
   function updateCourseList() {
-    const list = document.getElementById("cg-course-list");
+    const list = getPanelEl("cg-course-list");
     if (!list) return;
 
     syncEditingDraftFromInputs();
     lastRenderedCoursesSig = serializeCourseList(TARGET_COURSES);
     lastRenderedGlobalSig = serializeGlobalFilters();
 
-    const countBadge = document.getElementById("cg-course-count-badge");
+    const countBadge = getPanelEl("cg-course-count-badge");
     if (countBadge) {
       countBadge.textContent = `${TARGET_COURSES.length} 门`;
     }
@@ -4139,10 +4221,10 @@
             : "",
         };
       }
-      const pInput = document.getElementById(`cg-edit-priority-${idx}`);
-      const rInput = document.getElementById(`cg-edit-replace-${idx}`);
-      const tInput = document.getElementById(`cg-edit-time-${idx}`);
-      const mInput = document.getElementById(`cg-edit-teacher-${idx}`);
+      const pInput = getPanelEl(`cg-edit-priority-${idx}`);
+      const rInput = getPanelEl(`cg-edit-replace-${idx}`);
+      const tInput = getPanelEl(`cg-edit-time-${idx}`);
+      const mInput = getPanelEl(`cg-edit-teacher-${idx}`);
       if (pInput) {
         pInput.value = editingDraft.priority;
         pInput.oninput = () => {
@@ -4173,11 +4255,11 @@
         time: tInput,
         teacher: mInput,
       };
-      const saveBtn = document.getElementById(`cg-save-edit-${idx}`);
+      const saveBtn = getPanelEl(`cg-save-edit-${idx}`);
       if (saveBtn) saveBtn.onclick = () => window.saveCourseEditUI(idx);
-      const cancelBtn = document.getElementById(`cg-cancel-edit-${idx}`);
+      const cancelBtn = getPanelEl(`cg-cancel-edit-${idx}`);
       if (cancelBtn) cancelBtn.onclick = () => window.cancelCourseEditUI();
-      const editorEl = document.getElementById(`cg-inline-editor-${idx}`);
+      const editorEl = getPanelEl(`cg-inline-editor-${idx}`);
       if (editorEl && typeof editorEl.scrollIntoView === "function") {
         editorEl.scrollIntoView({ block: "nearest" });
       }
@@ -4187,9 +4269,9 @@
 
     // 为卡片编辑/删除按钮同步绑定属性回调，兼容不解析内联 onclick 字符串的环境
     for (let i = 0; i < TARGET_COURSES.length; i++) {
-      const editBtn = document.getElementById(`cg-edit-btn-${i}`);
+      const editBtn = getPanelEl(`cg-edit-btn-${i}`);
       if (editBtn) editBtn.onclick = () => window.editCourseUI(i);
-      const removeBtn = document.getElementById(`cg-remove-btn-${i}`);
+      const removeBtn = getPanelEl(`cg-remove-btn-${i}`);
       if (removeBtn) removeBtn.onclick = () => window.removeCourseUI(i);
     }
   }
@@ -4302,11 +4384,11 @@
     }
 
     const course = TARGET_COURSES[index];
-    const uiRoot = document.getElementById("courseGrabberUI");
-    const pInput = document.getElementById(`cg-edit-priority-${index}`);
-    const rInput = document.getElementById(`cg-edit-replace-${index}`);
-    const tInput = document.getElementById(`cg-edit-time-${index}`);
-    const mInput = document.getElementById(`cg-edit-teacher-${index}`);
+    const uiRoot = getActivePanelRoot();
+    const pInput = getPanelEl(`cg-edit-priority-${index}`, uiRoot);
+    const rInput = getPanelEl(`cg-edit-replace-${index}`, uiRoot);
+    const tInput = getPanelEl(`cg-edit-time-${index}`, uiRoot);
+    const mInput = getPanelEl(`cg-edit-teacher-${index}`, uiRoot);
     if (
       !isCorePanelDOMIntact(uiRoot) ||
       !isInlineEditorDOMIntact(uiRoot) ||
@@ -4432,7 +4514,7 @@
     const course = TARGET_COURSES[index];
     if (!course) return false;
 
-    const listEl = document.getElementById("cg-course-list");
+    const listEl = getPanelEl("cg-course-list");
     if (listEl) {
       const hasOwnPriority =
         Object.prototype.hasOwnProperty.call(course, "priority") &&
@@ -4519,23 +4601,23 @@
       return;
     }
 
-    const mountedUi = document.getElementById("courseGrabberUI");
+    const mountedUi = getActivePanelRoot();
     if (
       mountedUi &&
-      mountedUi._cgInstanceId === currentInstanceId &&
       mountedUi.style.display !== "none" &&
+      !isCreatingUI &&
       !isCorePanelDOMIntact(mountedUi)
     ) {
       createUI();
       return;
     }
 
-    const statusText = document.getElementById("cg-status-text");
-    const minText = document.getElementById("cg-minimized-text");
-    const minDot = document.getElementById("cg-minimized-dot");
-    const attemptsEl = document.getElementById("cg-metric-attempts");
-    const activeEl = document.getElementById("cg-metric-active");
-    const selectedEl = document.getElementById("cg-metric-selected");
+    const statusText = getPanelEl("cg-status-text");
+    const minText = getPanelEl("cg-minimized-text");
+    const minDot = getPanelEl("cg-minimized-dot");
+    const attemptsEl = getPanelEl("cg-metric-attempts");
+    const activeEl = getPanelEl("cg-metric-active");
+    const selectedEl = getPanelEl("cg-metric-selected");
 
     const displayedActive = isRunning ? activeCourses.size : 0;
     const totalConfigured = TARGET_COURSES.length;
@@ -4583,14 +4665,14 @@
     }
 
     const hasUnsavedEdit = editingCourseIndex !== null;
-    const startBtn = document.getElementById("cg-start-btn");
+    const startBtn = getPanelEl("cg-start-btn");
     if (startBtn)
       startBtn.disabled = Boolean(locked || hasUnsavedEdit);
-    const stopBtn = document.getElementById("cg-stop-btn");
+    const stopBtn = getPanelEl("cg-stop-btn");
     if (stopBtn) stopBtn.disabled = !isRunning;
-    const addBtn = document.getElementById("cg-add-course");
+    const addBtn = getPanelEl("cg-add-course");
     if (addBtn) addBtn.disabled = Boolean(locked || hasUnsavedEdit);
-    const scheduleBtn = document.getElementById("cg-schedule-btn");
+    const scheduleBtn = getPanelEl("cg-schedule-btn");
     if (scheduleBtn) {
       const wantScheduleText = isScheduled ? "⏰ 撤回" : "⏰ 设定";
       const wantScheduleHandler = isScheduled
@@ -4607,7 +4689,7 @@
         : Boolean(isRunning || hasUnsavedEdit);
     }
 
-    const timerEl = document.getElementById("cg-timer-display");
+    const timerEl = getPanelEl("cg-timer-display");
     if (timerEl) {
       if (isScheduled && scheduledTime) {
         if (timerEl.style.display !== "block") {
@@ -4650,7 +4732,7 @@
         }
         return;
       }
-      const liveUi = document.getElementById("courseGrabberUI");
+      const liveUi = getActivePanelRoot();
       if (isCorePanelDOMIntact(liveUi) && !isInlineEditorDOMIntact(liveUi)) {
         syncEditingDraftFromInputs();
         updateCourseList();
@@ -4659,7 +4741,7 @@
       if (currentGlobalSig !== lastRenderedGlobalSig) {
         lastRenderedGlobalSig = currentGlobalSig;
         for (let i = 0; i < TARGET_COURSES.length; i++) {
-          const filterBox = document.getElementById(`cg-course-filter-box-${i}`);
+          const filterBox = getPanelEl(`cg-course-filter-box-${i}`);
           if (filterBox) {
             filterBox.innerHTML = renderCourseFilterSummaryHTML(
               TARGET_COURSES[i],
@@ -4678,7 +4760,7 @@
     // 签名未变时仅就地更新各卡片状态徽章与按钮禁用态，绝不重建 innerHTML
     const hasOpenEditor = editingCourseIndex !== null;
     for (let i = 0; i < TARGET_COURSES.length; i++) {
-      const badgeEl = document.getElementById(`cg-course-state-${i}`);
+      const badgeEl = getPanelEl(`cg-course-state-${i}`);
       if (badgeEl) {
         const info = getCourseBadgeInfo(TARGET_COURSES[i]);
         const safeText = sanitizeUITextForHostDOM(info.text);
@@ -4686,8 +4768,8 @@
         if (badgeEl.className !== info.className)
           badgeEl.className = info.className;
       }
-      const editBtn = document.getElementById(`cg-edit-btn-${i}`);
-      const removeBtn = document.getElementById(`cg-remove-btn-${i}`);
+      const editBtn = getPanelEl(`cg-edit-btn-${i}`);
+      const removeBtn = getPanelEl(`cg-remove-btn-${i}`);
       if (editBtn) editBtn.disabled = Boolean(locked || hasOpenEditor);
       if (removeBtn) {
         removeBtn.disabled = Boolean(
@@ -4698,7 +4780,7 @@
   }
 
   function clearUILogs() {
-    const logArea = document.getElementById("cg-log-area");
+    const logArea = getPanelEl("cg-log-area");
     if (logArea) {
       if (typeof logArea.removeChild === "function") {
         while (logArea.firstChild) {
@@ -4721,7 +4803,7 @@
   }
 
   function hydrateUILogs() {
-    const logArea = document.getElementById("cg-log-area");
+    const logArea = getPanelEl("cg-log-area");
     if (!logArea) return;
     logArea.innerHTML = "";
     if (Array.isArray(logArea.children)) {
@@ -4740,7 +4822,7 @@
 
   // 添加UI日志（带宿主冲突词零宽脱敏、挂载前缓存与里程碑分代滑窗折叠）
   function addUILog(type, message, forceNewEpoch = false) {
-    const logArea = document.getElementById("cg-log-area");
+    const logArea = getPanelEl("cg-log-area");
     const safeMessage = sanitizeUITextForHostDOM(message);
     const time = new Date().toLocaleTimeString();
     const isMilestone =
@@ -4980,14 +5062,14 @@
     isScheduled = true;
     syncScheduleInputValue(targetTime);
 
-    const timerDisplay = document.getElementById("cg-timer-display");
+    const timerDisplay = getPanelEl("cg-timer-display");
     if (timerDisplay) {
       timerDisplay.style.display = "block";
       timerDisplay.style.animation = "";
       timerDisplay.className = "cg-timer-display cg-timer-active";
     }
 
-    const scheduleBtn = document.getElementById("cg-schedule-btn");
+    const scheduleBtn = getPanelEl("cg-schedule-btn");
     if (scheduleBtn) {
       scheduleBtn.textContent = "⏰ 撤回";
       scheduleBtn.onclick = cancelScheduledStart;
@@ -5012,6 +5094,25 @@
       const diff = scheduledTime - now;
 
       if (diff <= 0) {
+        if (isRunning) {
+          clearInterval(schedulerIntervalId);
+          schedulerIntervalId = null;
+          isScheduled = false;
+          scheduledTime = null;
+          const runningTimerEl = getPanelEl("cg-timer-display");
+          if (runningTimerEl) {
+            runningTimerEl.style.display = "none";
+            runningTimerEl.style.animation = "";
+          }
+          const runningBtn = getPanelEl("cg-schedule-btn");
+          if (runningBtn) {
+            runningBtn.textContent = "⏰ 设定";
+            runningBtn.onclick = handleScheduleSubmit;
+          }
+          log("⏰ 定时时间已到（当前已在抢课运行中，无需重复启动）", "info");
+          updateStatusDisplay();
+          return;
+        }
         const cooldownRemain = getEffectiveCooldownUntil() - Date.now();
         if (cooldownRemain > 0) {
           updateCountdown(cooldownRemain);
@@ -5020,13 +5121,14 @@
         clearInterval(schedulerIntervalId);
         schedulerIntervalId = null;
         isScheduled = false;
-        const liveTimerEl = document.getElementById("cg-timer-display");
+        scheduledTime = null;
+        const liveTimerEl = getPanelEl("cg-timer-display");
         if (liveTimerEl) {
           liveTimerEl.style.display = "none";
           liveTimerEl.style.animation = "";
         }
 
-        const btn = document.getElementById("cg-schedule-btn");
+        const btn = getPanelEl("cg-schedule-btn");
         if (btn) {
           btn.textContent = "⏰ 设定";
           btn.onclick = handleScheduleSubmit;
@@ -5054,13 +5156,13 @@
     scheduledTime = null;
     isScheduled = false;
 
-    const timerDisplay = document.getElementById("cg-timer-display");
+    const timerDisplay = getPanelEl("cg-timer-display");
     if (timerDisplay) {
       timerDisplay.style.display = "none";
       timerDisplay.style.animation = "";
     }
 
-    const scheduleBtn = document.getElementById("cg-schedule-btn");
+    const scheduleBtn = getPanelEl("cg-schedule-btn");
     if (scheduleBtn) {
       scheduleBtn.textContent = "⏰ 设定";
       scheduleBtn.onclick = handleScheduleSubmit;
@@ -5072,7 +5174,7 @@
 
   // 更新倒计时显示
   function updateCountdown(milliseconds) {
-    const timerDisplay = document.getElementById("cg-timer-display");
+    const timerDisplay = getPanelEl("cg-timer-display");
     if (!timerDisplay) return;
 
     const totalSeconds = Math.floor(milliseconds / 1000);
@@ -5111,7 +5213,7 @@
   // 提供手动显示UI的方法（含同实例局部受损节点的草稿自愈修复）
   window.showGrabberUI = () => {
     if (!isCurrentInstanceActive()) return false;
-    const ui = document.getElementById("courseGrabberUI");
+    const ui = getActivePanelRoot();
     if (isCorePanelDOMIntact(ui)) {
       ui.style.display = "flex";
       if (!isInlineEditorDOMIntact(ui)) {

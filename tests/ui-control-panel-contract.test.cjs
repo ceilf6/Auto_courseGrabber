@@ -1867,3 +1867,62 @@ test("运行中同 ID 重建主控区后可通过 showGrabberUI 恢复停止能�
   assert.equal(window.grab.status().status.isRunning, true, "收尾冷却结束后延后的定时任务应自动正常启动");
   window.grab.stop();
 });
+
+test("运行中到期的定时任务即时消费不在停机后误重启、核心节点移至面板外不触发递归重建且 resize 监听无泄漏", async () => {
+  // 1. 先设定 1s 后启动的定时，随后立即手动 grab.start()（触发选课进入冷却期）；1s 到期时应直接消费定时，1.1s 手动停止后推进至冷却结束绝不再自动重启
+  const { window, document, advanceTime, getNowMs, mountTeachingClassRow } =
+    createInteractiveHarness();
+  const { selectBtn } = mountTeachingClassRow({ courseCode: "23286514" });
+  window.grab.config.setCourses([{ code: "23286514", priority: 1 }]);
+
+  assert.equal(window.grab.schedule(formatLocalDateTime(getNowMs() + 1000)), true);
+  window.grab.start();
+  assert.equal(window.grab.status().status.isRunning, true);
+  assert.equal(selectBtn.clickCount, 1);
+
+  await advanceTime(1100); // 跨越定时到期时刻（此时处于运行中 + 选课冷却期）
+  assert.equal(mustGet(document, "cg-schedule-btn").textContent, "⏰ 设定", "运行中到期的定时应被即时消费复位");
+  window.grab.stop();
+  assert.equal(window.grab.status().status.isRunning, false);
+
+  await advanceTime(6000); // 推进超过冷却截止时间
+  assert.equal(window.grab.status().status.isRunning, false, "用户明确停止后绝不得在冷却结束时自行重启");
+  assert.equal(selectBtn.clickCount, 1, "停机后不得再次点击选课按钮");
+
+  // 2. 将 #cg-stop-btn 移出面板挂到 document.body 首部（且在原节点绑定宿主 onclick）：调用 showGrabberUI() 不递归栈溢出、不覆盖外部节点 onclick，且新面板内停止按钮正常生效
+  let addResizeCount = 0;
+  let removeResizeCount = 0;
+  window.addEventListener = (type) => {
+    if (type === "resize") addResizeCount += 1;
+  };
+  window.removeEventListener = (type) => {
+    if (type === "resize") removeResizeCount += 1;
+  };
+
+  window.grab.start();
+  assert.equal(window.grab.status().status.isRunning, true);
+
+  const strayStopBtn = mustGet(document, "cg-stop-btn");
+  const hostHandler = () => "host-owned";
+  strayStopBtn.onclick = hostHandler;
+  // 移到 document.body 最前面，模拟真实浏览器中同 ID 外部节点排在新面板之前
+  if (strayStopBtn.parentElement) {
+    strayStopBtn.parentElement.removeChild(strayStopBtn);
+  }
+  document.body.children.unshift(strayStopBtn);
+  strayStopBtn.parentElement = document.body;
+
+  assert.equal(window.showGrabberUI(), true, "存在面板外同 ID 节点时 showGrabberUI() 必须一次重建成功不递归溢出");
+  assert.equal(strayStopBtn.onclick, hostHandler, "重建不得覆盖面板外同 ID 节点的 onclick 处理器");
+
+  const panelRoot = mustGet(document, "courseGrabberUI");
+  const innerStopBtn = panelRoot.querySelector("#cg-stop-btn");
+  assert.ok(innerStopBtn && innerStopBtn !== strayStopBtn, "新面板内部应生成独立的新停止按钮");
+  innerStopBtn.click();
+  assert.equal(window.grab.status().status.isRunning, false, "点击新面板内的停止按钮应立即停机");
+
+  // 再次强制重建一次面板，验证旧 resize 监听器在每次重建前被解绑不累积泄漏
+  panelRoot.parentElement.removeChild(panelRoot);
+  assert.equal(window.showGrabberUI(), true);
+  assert.ok(removeResizeCount >= 1 && addResizeCount >= 2, "面板重建应先解绑上一轮 resize 监听器");
+});
