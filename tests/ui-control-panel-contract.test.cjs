@@ -2051,3 +2051,82 @@ test("Object.seal/freeze 只读课程拒绝部分写入并保留启动保护，�
   assert.equal(ui.querySelector("#cg-time-filter").value, "星期二");
   assert.equal(ui.querySelector("#cg-teacher-filter").value, "何教授");
 });
+
+test("原型继承 replaceCode 清空时拒绝伪删除并保持启动保护，且面板重建不丢失优先级 badInput 拦截状态", async () => {
+  const { window, document, getAlerts, advanceTime, mountSelectedCourseRow, mountTeachingClassRow } =
+    createInteractiveHarness();
+  const alerts = getAlerts();
+  const { dropBtn } = mountSelectedCourseRow({ courseCode: "23306047" });
+  mountTeachingClassRow({ courseCode: "23286514" });
+
+  // 1. 原型继承 replaceCode 以及自有字段覆盖原型默认 replaceCode：清空保存均被预检拦截，绝不伪报告成功或解除启动保护
+  const protoBase = { replaceCode: "23306047" };
+  const inheritedOnly = Object.assign(Object.create(protoBase), { code: "23286514", priority: 1 });
+  const ownOverInherited = Object.assign(Object.create(protoBase), {
+    code: "23286515",
+    priority: 2,
+    replaceCode: "OWN_TEMP",
+  });
+  window.grab.config.setCourses([inheritedOnly, ownOverInherited]);
+
+  assert.equal(window.editCourseUI(0), true);
+  mustGet(document, "cg-edit-replace-0").value = "";
+  assert.equal(window.saveCourseEditUI(0), false, "清空继承的 replaceCode 无法移除原型属性，必须拒绝保存");
+  assert.equal(inheritedOnly.replaceCode, "23306047");
+  assert.equal(window.grab.start(), false, "拒绝保存后启动保护继续生效");
+  assert.equal(dropBtn.clickCount, 0);
+  window.cancelCourseEditUI();
+
+  assert.equal(window.editCourseUI(1), true);
+  mustGet(document, "cg-edit-replace-1").value = "";
+  assert.equal(window.saveCourseEditUI(1), false, "删除自有属性会暴露原型继承值时也必须拒绝保存");
+  assert.equal(ownOverInherited.replaceCode, "OWN_TEMP");
+  window.cancelCourseEditUI();
+
+  // 2. 添加入口与无初始 priority 课程行内编辑处于 badInput=true 时：经历周期巡检重建与手动重建后仍持续拒绝提交，直到重新输入有效值或明确清空
+  window.grab.config.setCourses([{ code: "NO_PRIO_BAD" }]);
+  let ui = mustGet(document, "courseGrabberUI");
+  ui.querySelector("#cg-course-code").value = "BAD_AFTER_REBUILD";
+  const addPrio = ui.querySelector("#cg-course-priority");
+  addPrio.value = "";
+  addPrio.validity.badInput = true;
+
+  // 移除一个节点并等待 1s 巡检自愈重建
+  ui.querySelector("#cg-time-filter").parentElement.removeChild(ui.querySelector("#cg-time-filter"));
+  await advanceTime(1000);
+
+  ui = mustGet(document, "courseGrabberUI");
+  const prevAlerts = alerts.length;
+  ui.querySelector("#cg-add-course").click();
+  assert.equal(alerts.length, prevAlerts + 1, "周期重建后 badInput 状态仍须拦截添加，不得静默默认 P1");
+  assert.equal(window.grab.config.getCourses().length, 1);
+
+  // 重新输入有效正整数后可正常添加
+  const healedAddPrio = ui.querySelector("#cg-course-priority");
+  healedAddPrio.value = "4";
+  if (typeof healedAddPrio.oninput === "function") healedAddPrio.oninput();
+  ui.querySelector("#cg-add-course").click();
+  assert.equal(window.grab.config.getCourses()[1].priority, 4);
+
+  // 无初始 priority 课程行内编辑 badInput + 手动 showGrabberUI() 重建
+  assert.equal(window.editCourseUI(0), true);
+  const editPrio = mustGet(document, "cg-edit-priority-0");
+  editPrio.value = "";
+  editPrio.validity.badInput = true;
+  mustGet(document, "cg-edit-teacher-0").value = "白教授";
+
+  ui = mustGet(document, "courseGrabberUI");
+  ui.parentElement.removeChild(ui);
+  assert.equal(window.showGrabberUI(), true);
+
+  assert.equal(window.saveCourseEditUI(0), false, "手动重建后行内 badInput 仍须拒绝保存");
+  assert.equal(window.grab.config.getCourses()[0].teacherFilter, undefined);
+
+  // 用户明确清空（触发 oninput 且 badInput=false）后可正常保存且保持无 priority
+  const healedEditPrio = mustGet(document, "cg-edit-priority-0");
+  healedEditPrio.value = "";
+  healedEditPrio.oninput();
+  assert.equal(window.saveCourseEditUI(0), true);
+  assert.equal("priority" in window.grab.config.getCourses()[0], false);
+  assert.deepEqual(Array.from(window.grab.config.getCourses()[0].teacherFilter), ["白教授"]);
+});

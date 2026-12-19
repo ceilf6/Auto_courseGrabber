@@ -2344,6 +2344,7 @@
   let editingInitialTeacherText = "";
   let editingDraft = null;
   let editingInputEls = null;
+  let addPriorityBadInput = false;
   let corePanelEls = null;
   let coreHeaderEl = null;
   let currentPanelRoot = null;
@@ -2438,13 +2439,17 @@
     return Boolean(el && el.validity && el.validity.badInput);
   }
 
+  function isEffectivePriorityBadInput(el, cachedBadFlag) {
+    if (hasBadNumberInput(el)) return true;
+    const raw = String(el && el.value != null ? el.value : "").trim();
+    return Boolean(cachedBadFlag && raw === "");
+  }
+
   function serializeCourse(course) {
     if (!course || typeof course !== "object") {
       return JSON.stringify(String(course));
     }
-    const hasPriority =
-      Object.prototype.hasOwnProperty.call(course, "priority") &&
-      course.priority !== undefined;
+    const hasPriority = "priority" in course && course.priority !== undefined;
     return JSON.stringify({
       code: String(course.code == null ? "" : course.code),
       hasPriority: hasPriority,
@@ -2526,7 +2531,7 @@
     );
   }
 
-  function syncEditingDraftFromInputs() {
+  function syncEditingDraftFromInputs(latchBadInput = false) {
     if (editingCourseIndex === null || !editingDraft || !editingInputEls) {
       return;
     }
@@ -2536,6 +2541,12 @@
           ? ""
           : editingInputEls.priority.value,
       );
+      if (latchBadInput) {
+        editingDraft.priorityBadInput = isEffectivePriorityBadInput(
+          editingInputEls.priority,
+          editingDraft.priorityBadInput,
+        );
+      }
     }
     if (editingInputEls.replace) {
       editingDraft.replace = String(
@@ -2801,6 +2812,10 @@
       priority: corePanelEls["cg-course-priority"]
         ? String(corePanelEls["cg-course-priority"].value ?? "1")
         : "1",
+      priorityBadInput: isEffectivePriorityBadInput(
+        corePanelEls["cg-course-priority"],
+        addPriorityBadInput,
+      ),
       time: corePanelEls["cg-time-filter"]
         ? String(corePanelEls["cg-time-filter"].value ?? "")
         : "",
@@ -2837,6 +2852,7 @@
     const advEl = getPanelEl("cg-advanced-filters", ui);
     if (codeEl) codeEl.value = draft.code;
     if (prioEl) prioEl.value = draft.priority;
+    addPriorityBadInput = Boolean(draft.priorityBadInput);
     if (timeEl) timeEl.value = draft.time;
     if (teacherEl) teacherEl.value = draft.teacher;
     if (replaceEl) replaceEl.value = draft.replace;
@@ -2873,6 +2889,10 @@
       const ownDesc = Object.getOwnPropertyDescriptor(course, key);
       if (op === "delete") {
         if (ownDesc && ownDesc.configurable !== true) {
+          return false;
+        }
+        const proto = Object.getPrototypeOf(course);
+        if (proto && key in proto) {
           return false;
         }
       } else if (op === "set") {
@@ -2944,7 +2964,7 @@
     // 若宿主移除了旧面板后通过 showGrabberUI 重建：同步离树输入框草稿并核验快照，
     // 未发生外部篡改时完整恢复行内编辑草稿与启动保护锁，已篡改时告警并清理过期草稿
     if (editingCourseIndex !== null) {
-      syncEditingDraftFromInputs();
+      syncEditingDraftFromInputs(true);
       const currentListSig = serializeCourseList(TARGET_COURSES);
       const snapshotIntact =
         !isCourseMutationLocked() &&
@@ -4066,7 +4086,7 @@
       const prioEl = getPanelEl("cg-course-priority");
       const code = (codeEl ? codeEl.value : "").trim();
       const rawPrioInput = String(prioEl ? prioEl.value : "").trim();
-      const priority = hasBadNumberInput(prioEl)
+      const priority = isEffectivePriorityBadInput(prioEl, addPriorityBadInput)
         ? null
         : rawPrioInput === ""
           ? 1
@@ -4085,6 +4105,12 @@
 
       if (TARGET_COURSES.some((c) => c.code === code)) {
         alert("该课程已存在！");
+        return;
+      }
+
+      if (!Object.isExtensible(TARGET_COURSES)) {
+        addUILog("warning", "当前课程列表为只读或不可扩展状态，无法添加课程", true);
+        alert("当前课程列表为只读或不可扩展状态，无法添加新课程！");
         return;
       }
 
@@ -4116,6 +4142,7 @@
 
       if (codeEl) codeEl.value = "";
       if (prioEl) prioEl.value = "1";
+      addPriorityBadInput = false;
       if (replaceCodeEl) replaceCodeEl.value = "";
       if (timeFilterEl) timeFilterEl.value = "";
       if (teacherFilterEl) teacherFilterEl.value = "";
@@ -4159,7 +4186,11 @@
             submitAddCourse();
           }
         };
-        if (inputId !== "cg-course-code" && inputId !== "cg-course-priority") {
+        if (inputId === "cg-course-priority") {
+          el.oninput = () => {
+            addPriorityBadInput = hasBadNumberInput(el);
+          };
+        } else if (inputId !== "cg-course-code") {
           el.oninput = updateFilterDraftBadge;
         }
       }
@@ -4240,7 +4271,7 @@
     const list = getPanelEl("cg-course-list");
     if (!list) return;
 
-    syncEditingDraftFromInputs();
+    syncEditingDraftFromInputs(true);
     lastRenderedCoursesSig = serializeCourseList(TARGET_COURSES);
     lastRenderedGlobalSig = serializeGlobalFilters();
 
@@ -4269,7 +4300,9 @@
       const removeDisabledAttr =
         locked || (hasOpenEditor && !isEditingThis) ? " disabled" : "";
       const hasOwnPriority =
-        Object.prototype.hasOwnProperty.call(course, "priority") &&
+        course &&
+        typeof course === "object" &&
+        "priority" in course &&
         course.priority !== undefined;
       const priorityLabel = hasOwnPriority
         ? `P${escapeHtml(course.priority)}`
@@ -4356,11 +4389,11 @@
       const idx = editingCourseIndex;
       const targetCourse = TARGET_COURSES[idx];
       const hasOwnPrio =
-        Object.prototype.hasOwnProperty.call(targetCourse, "priority") &&
-        targetCourse.priority !== undefined;
+        "priority" in targetCourse && targetCourse.priority !== undefined;
       if (!editingDraft) {
         editingDraft = {
           priority: hasOwnPrio ? String(targetCourse.priority) : "",
+          priorityBadInput: false,
           replace: String(targetCourse.replaceCode || ""),
           time: Array.isArray(targetCourse.timeFilter)
             ? targetCourse.timeFilter.join(", ")
@@ -4377,7 +4410,10 @@
       if (pInput) {
         pInput.value = editingDraft.priority;
         pInput.oninput = () => {
-          if (editingDraft) editingDraft.priority = String(pInput.value || "");
+          if (editingDraft) {
+            editingDraft.priority = String(pInput.value || "");
+            editingDraft.priorityBadInput = hasBadNumberInput(pInput);
+          }
         };
       }
       if (rInput) {
@@ -4479,6 +4515,12 @@
     const course = TARGET_COURSES[index];
     if (!course) return false;
 
+    if (Object.isFrozen(TARGET_COURSES) || Object.isSealed(TARGET_COURSES)) {
+      addUILog("warning", "当前课程列表为只读或密封状态，无法删除课程", true);
+      alert("当前课程列表为只读或密封状态，无法删除课程！");
+      return false;
+    }
+
     const ok =
       typeof confirm === "function"
         ? confirm(`确定要移除课程 ${course.code} 吗？`)
@@ -4546,7 +4588,7 @@
       !tInput ||
       !mInput
     ) {
-      syncEditingDraftFromInputs();
+      syncEditingDraftFromInputs(true);
       if (isCorePanelDOMIntact(uiRoot)) {
         updateCourseList();
         updateStatusDisplay();
@@ -4564,12 +4606,13 @@
     }
 
     const rawPriorityVal = String(pInput.value == null ? "" : pInput.value);
+    const badEditPrio = isEffectivePriorityBadInput(
+      pInput,
+      editingDraft && editingDraft.priorityBadInput,
+    );
     const mutations = [];
-    if (
-      hasBadNumberInput(pInput) ||
-      rawPriorityVal !== editingInitialPriorityText
-    ) {
-      const parsedPriority = hasBadNumberInput(pInput)
+    if (badEditPrio || rawPriorityVal !== editingInitialPriorityText) {
+      const parsedPriority = badEditPrio
         ? null
         : parsePositiveIntegerPriority(rawPriorityVal);
       if (parsedPriority === null) {
@@ -4684,8 +4727,7 @@
     const listEl = getPanelEl("cg-course-list");
     if (listEl) {
       const hasOwnPriority =
-        Object.prototype.hasOwnProperty.call(course, "priority") &&
-        course.priority !== undefined;
+        "priority" in course && course.priority !== undefined;
       editingCourseIndex = index;
       editingTargetRef = course;
       editingBaseSig = serializeCourse(course);
@@ -4702,6 +4744,7 @@
         : "";
       editingDraft = {
         priority: editingInitialPriorityText,
+        priorityBadInput: false,
         replace: editingInitialReplaceText,
         time: editingInitialTimeText,
         teacher: editingInitialTeacherText,
@@ -4868,7 +4911,7 @@
       }
       const liveUi = getActivePanelRoot();
       if (isCorePanelDOMIntact(liveUi) && !isInlineEditorDOMIntact(liveUi)) {
-        syncEditingDraftFromInputs();
+        syncEditingDraftFromInputs(true);
         updateCourseList();
         return;
       }
@@ -5378,7 +5421,7 @@
     if (isCorePanelDOMIntact(ui)) {
       ui.style.display = "flex";
       if (!isInlineEditorDOMIntact(ui)) {
-        syncEditingDraftFromInputs();
+        syncEditingDraftFromInputs(true);
         const currentListSig = serializeCourseList(TARGET_COURSES);
         const snapshotIntact =
           !isCourseMutationLocked() &&
