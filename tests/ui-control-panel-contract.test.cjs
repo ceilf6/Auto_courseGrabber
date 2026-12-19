@@ -1798,3 +1798,72 @@ test("宿主通过 innerHTML 重建同 ID 编辑节点时拒绝误用旧属性�
   assert.equal(scheduleInput.value, t2, "通过控制台 grab.schedule 改期后应同步更新面板时间输入框");
   window.grab.cancelSchedule();
 });
+
+test("运行中同 ID 重建主控区后可通过 showGrabberUI 恢复停止能力，且收尾冷却期间拦截立即重启并延后到期定时", async () => {
+  const {
+    window,
+    document,
+    advanceTime,
+    getNowMs,
+    mountTeachingClassRow,
+    mountSelectedCourseRow,
+  } = createInteractiveHarness();
+
+  // 1. 运行期间执行 .cg-footer.innerHTML = .cg-footer.innerHTML 重建同 ID 停止按钮：showGrabberUI() 检测节点身份变化并重建绑定
+  window.grab.config.setCourses([{ code: "STOP_REBIND_TEST", priority: 1 }]);
+  assert.equal(window.grab.start(), undefined);
+  assert.equal(window.grab.status().status.isRunning, true);
+
+  const origStopBtn = mustGet(document, "cg-stop-btn");
+  const footer = document.querySelector(".cg-footer");
+  footer.innerHTML =
+    '<div class="cg-btn-group"><button id="cg-start-btn">🚀 开始抢课</button><button id="cg-stop-btn">⏹️ 停止</button></div>' +
+    '<div class="cg-btn-group"><button id="cg-status-btn">📊 查看状态</button><button id="cg-debug-btn">🔍 调试</button></div>';
+  const clonedStopBtn = mustGet(document, "cg-stop-btn");
+  assert.notEqual(clonedStopBtn, origStopBtn);
+  clonedStopBtn.click();
+  assert.equal(window.grab.status().status.isRunning, true, "未修复前同 ID 克隆停止按钮无事件绑定");
+
+  assert.equal(window.showGrabberUI(), true);
+  const healedStopBtn = mustGet(document, "cg-stop-btn");
+  assert.equal(healedStopBtn.disabled, false);
+  healedStopBtn.click();
+  assert.equal(window.grab.status().status.isRunning, false, "恢复后的停止按钮点击后应立即停止运行任务");
+
+  // 2. 换课退选在途收尾冷却期：面板开始按钮与 grab.start() 均拒绝重启，不重复点击退选；冷却期内到期的定时延后至冷却结束后安全启动
+  const { dropBtn, modal } = mountSelectedCourseRow({ courseCode: "23306047" });
+  mountTeachingClassRow({ courseCode: "23286514" });
+  window.grab.config.setCourses([
+    { code: "23286514", priority: 1, replaceCode: "23306047" },
+  ]);
+
+  window.grab.start();
+  assert.equal(dropBtn.clickCount, 1, "首次启动发起 1 次退选点击");
+
+  await advanceTime(100);
+  window.grab.stop();
+  assert.equal(window.grab.status().status.isRunning, false);
+  assert.equal(mustGet(document, "cg-start-btn").disabled, true, "收尾冷却期开始按钮必须禁用");
+
+  // 冷却期间尝试点击开始按钮与调用 grab.start() 均被拦截，退选按钮点击次数不增加
+  mustGet(document, "cg-start-btn").click();
+  assert.equal(window.grab.start(), false, "收尾冷却期 grab.start() 必须返回 false");
+  assert.equal(window.grab.status().status.isRunning, false);
+  assert.equal(dropBtn.clickCount, 1, "冷却期拦截重启后不得重复点击退选按钮");
+
+  // 设定一个在冷却期内（+1500ms）到期的定时任务：到期时仍在冷却期内不得提前重叠启动，冷却结束后自动启动
+  const dueInCooldown = formatLocalDateTime(getNowMs() + 1500);
+  assert.equal(window.grab.schedule(dueInCooldown), true);
+
+  await advanceTime(750); // t=850ms，首次退选确认完成，随后进入选课冷却窗口
+  if (modal.parentElement) {
+    modal.parentElement.removeChild(modal);
+  }
+  await advanceTime(1200); // t=2050ms，定时时间已过但仍在途收尾冷却中
+  assert.equal(window.grab.status().status.isRunning, false, "冷却未结束前到期的定时任务应延后启动");
+  assert.equal(dropBtn.clickCount, 1);
+
+  await advanceTime(7500); // 冷却完全结束后，延后的定时任务自动启动（随后停机清理）
+  assert.equal(window.grab.status().status.isRunning, true, "收尾冷却结束后延后的定时任务应自动正常启动");
+  window.grab.stop();
+});

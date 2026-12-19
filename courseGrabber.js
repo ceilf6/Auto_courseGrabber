@@ -1,6 +1,4 @@
 // 仓库地址（已归档，欢迎 Fork 二次开发）: https://github.com/ceilf6/Auto_courseGrabber
-// https://github.com/ceilf6
-// https://blog.csdn.net/2301_78856868
 
 // 使用方法:
 // 1. 登录教务系统并进入选课页面
@@ -2346,6 +2344,30 @@
   let editingInitialTeacherText = "";
   let editingDraft = null;
   let editingInputEls = null;
+  let corePanelEls = null;
+  let coreHeaderEl = null;
+
+  const CORE_PANEL_IDS = [
+    "cg-close-btn",
+    "cg-minimize-btn",
+    "cg-status-text",
+    "cg-course-code",
+    "cg-course-priority",
+    "cg-time-filter",
+    "cg-teacher-filter",
+    "cg-replace-code",
+    "cg-add-course",
+    "cg-course-list",
+    "cg-schedule-time",
+    "cg-schedule-btn",
+    "cg-timer-display",
+    "cg-clear-log-btn",
+    "cg-log-area",
+    "cg-start-btn",
+    "cg-stop-btn",
+    "cg-status-btn",
+    "cg-debug-btn",
+  ];
 
   function getEffectiveCooldownUntil() {
     return Math.max(
@@ -2611,8 +2633,23 @@
     return true;
   }
 
+  function captureCorePanelRefs(ui) {
+    const map = {};
+    for (let i = 0; i < CORE_PANEL_IDS.length; i++) {
+      const id = CORE_PANEL_IDS[i];
+      map[id] = document.getElementById(id);
+    }
+    corePanelEls = map;
+    coreHeaderEl =
+      ui && "parentElement" in ui && typeof ui.querySelector === "function"
+        ? ui.querySelector(".cg-header")
+        : null;
+  }
+
   function isCorePanelDOMIntact(ui) {
-    if (!ui || ui._cgInstanceId !== currentInstanceId) return false;
+    if (!ui || ui._cgInstanceId !== currentInstanceId || !corePanelEls) {
+      return false;
+    }
     if (
       document.body &&
       ("parentElement" in ui || typeof document.body.contains === "function") &&
@@ -2623,24 +2660,17 @@
     if (!document.getElementById("courseGrabberUIStyle")) {
       return false;
     }
-    const coreIds = [
-      "cg-close-btn",
-      "cg-minimize-btn",
-      "cg-status-text",
-      "cg-course-code",
-      "cg-course-priority",
-      "cg-add-course",
-      "cg-course-list",
-      "cg-schedule-time",
-      "cg-schedule-btn",
-      "cg-timer-display",
-      "cg-log-area",
-      "cg-start-btn",
-      "cg-stop-btn",
-    ];
-    for (let i = 0; i < coreIds.length; i++) {
-      const el = document.getElementById(coreIds[i]);
-      if (!isNodeInsideUI(ui, el)) {
+    if (
+      coreHeaderEl &&
+      typeof ui.querySelector === "function" &&
+      ui.querySelector(".cg-header") !== coreHeaderEl
+    ) {
+      return false;
+    }
+    for (let i = 0; i < CORE_PANEL_IDS.length; i++) {
+      const id = CORE_PANEL_IDS[i];
+      const el = document.getElementById(id);
+      if (!el || el !== corePanelEls[id] || !isNodeInsideUI(ui, el)) {
         return false;
       }
     }
@@ -3560,6 +3590,7 @@
         `;
 
     document.body.appendChild(ui);
+    captureCorePanelRefs(ui);
 
     // 添加拖拽功能
     makeDraggable(ui);
@@ -3914,6 +3945,16 @@
             true,
           );
           alert("当前有正在编辑但尚未保存的课程，请先点击「保存」或「返回」！");
+          return;
+        }
+        const cooldownRemainMs = getEffectiveCooldownUntil() - Date.now();
+        if (cooldownRemainMs > 0) {
+          const remainSec = Math.max(1, Math.ceil(cooldownRemainMs / 1000));
+          log(
+            `⏳ 仍有在途选退课操作正在收尾冷却（约剩 ${remainSec}s），请稍候再启动抢课`,
+            "warning",
+          );
+          updateStatusDisplay();
           return;
         }
         if (TARGET_COURSES.length === 0) {
@@ -4478,6 +4519,17 @@
       return;
     }
 
+    const mountedUi = document.getElementById("courseGrabberUI");
+    if (
+      mountedUi &&
+      mountedUi._cgInstanceId === currentInstanceId &&
+      mountedUi.style.display !== "none" &&
+      !isCorePanelDOMIntact(mountedUi)
+    ) {
+      createUI();
+      return;
+    }
+
     const statusText = document.getElementById("cg-status-text");
     const minText = document.getElementById("cg-minimized-text");
     const minDot = document.getElementById("cg-minimized-dot");
@@ -4533,7 +4585,7 @@
     const hasUnsavedEdit = editingCourseIndex !== null;
     const startBtn = document.getElementById("cg-start-btn");
     if (startBtn)
-      startBtn.disabled = Boolean(isRunning || isScheduled || hasUnsavedEdit);
+      startBtn.disabled = Boolean(locked || hasUnsavedEdit);
     const stopBtn = document.getElementById("cg-stop-btn");
     if (stopBtn) stopBtn.disabled = !isRunning;
     const addBtn = document.getElementById("cg-add-course");
@@ -4857,6 +4909,15 @@
           );
           return false;
         }
+        const cooldownRemainMs = getEffectiveCooldownUntil() - Date.now();
+        if (cooldownRemainMs > 0) {
+          const remainSec = Math.max(1, Math.ceil(cooldownRemainMs / 1000));
+          log(
+            `⏳ 仍有在途选退课操作正在收尾冷却（约剩 ${remainSec}s），请稍候再启动抢课`,
+            "warning",
+          );
+          return false;
+        }
         return true;
       });
       wrapInstanceMethod(window.grab, "debug", []);
@@ -4951,6 +5012,11 @@
       const diff = scheduledTime - now;
 
       if (diff <= 0) {
+        const cooldownRemain = getEffectiveCooldownUntil() - Date.now();
+        if (cooldownRemain > 0) {
+          updateCountdown(cooldownRemain);
+          return;
+        }
         clearInterval(schedulerIntervalId);
         schedulerIntervalId = null;
         isScheduled = false;
