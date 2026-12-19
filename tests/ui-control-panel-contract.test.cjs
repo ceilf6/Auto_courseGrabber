@@ -1753,3 +1753,48 @@ test("重贴脚本后旧启动/定时引用彻底失效、跨索引误保存不�
     ["周教授"],
   );
 });
+
+test("宿主通过 innerHTML 重建同 ID 编辑节点时拒绝误用旧属性保存并恢复草稿，且控制台改期同步更新时间输入框", () => {
+  const { window, document, getNowMs } = createInteractiveHarness();
+
+  // 1. 打开含 replaceCode 的课程并清空替换课号，宿主执行 list.innerHTML = list.innerHTML 重建同 ID 节点
+  window.grab.config.setCourses([
+    { code: "INNERHTML_SWAP", priority: 1, replaceCode: "OLD_REPLACE_CODE" },
+  ]);
+  assert.equal(window.editCourseUI(0), true);
+  const origReplaceInput = mustGet(document, "cg-edit-replace-0");
+  origReplaceInput.value = "";
+
+  const list = mustGet(document, "cg-course-list");
+  list.innerHTML = list.innerHTML;
+  const clonedReplaceInput = mustGet(document, "cg-edit-replace-0");
+  assert.notEqual(clonedReplaceInput, origReplaceInput);
+  assert.equal(clonedReplaceInput.value, "OLD_REPLACE_CODE", "重建出的同 ID 克隆节点带有旧属性原值");
+
+  assert.equal(
+    window.saveCourseEditUI(0),
+    false,
+    "同 ID 节点被替换后首次保存必须拒绝，防止旧属性覆盖已清空的替换课号",
+  );
+  assert.equal(
+    mustGet(document, "cg-edit-replace-0").value,
+    "",
+    "拒绝保存的同时应从原节点引用回收草稿并重绘编辑器",
+  );
+  assert.equal(window.grab.start(), false, "重绘确认前仍应保持启动保护");
+
+  assert.equal(window.saveCourseEditUI(0), true);
+  assert.equal(window.grab.config.getCourses()[0].replaceCode, undefined);
+
+  // 2. 已挂载面板先设定定时 A，再通过控制台 grab.schedule() 改期为 B，#cg-schedule-time 同步更新为 B
+  const t1 = formatLocalDateTime(getNowMs() + 60000);
+  const t2 = formatLocalDateTime(getNowMs() + 120000);
+  const scheduleInput = mustGet(document, "cg-schedule-time");
+  scheduleInput.value = t1;
+  mustGet(document, "cg-schedule-btn").click();
+  assert.equal(scheduleInput.value, t1);
+
+  assert.equal(window.grab.schedule(t2), true);
+  assert.equal(scheduleInput.value, t2, "通过控制台 grab.schedule 改期后应同步更新面板时间输入框");
+  window.grab.cancelSchedule();
+});

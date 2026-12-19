@@ -2647,17 +2647,55 @@
     return true;
   }
 
+  function formatScheduleLocalInputValue(dateObj) {
+    if (
+      !dateObj ||
+      typeof dateObj.getTime !== "function" ||
+      isNaN(dateObj.getTime())
+    ) {
+      return "";
+    }
+    const pad2 = (n) => String(n).padStart(2, "0");
+    return (
+      `${dateObj.getFullYear()}-${pad2(dateObj.getMonth() + 1)}-${pad2(dateObj.getDate())}` +
+      `T${pad2(dateObj.getHours())}:${pad2(dateObj.getMinutes())}:${pad2(dateObj.getSeconds())}`
+    );
+  }
+
+  function syncScheduleInputValue(dateObj) {
+    const scheduleInput = document.getElementById("cg-schedule-time");
+    if (!scheduleInput) return;
+    const formatted = formatScheduleLocalInputValue(dateObj);
+    if (formatted && scheduleInput.value !== formatted) {
+      scheduleInput.value = formatted;
+    }
+  }
+
   function isInlineEditorDOMIntact(ui) {
     if (editingCourseIndex === null) return true;
-    if (!ui || ui._cgInstanceId !== currentInstanceId) return false;
+    if (!ui || ui._cgInstanceId !== currentInstanceId || !editingInputEls) {
+      return false;
+    }
+    const idx = editingCourseIndex;
+    if (
+      document.getElementById(`cg-edit-priority-${idx}`) !==
+        editingInputEls.priority ||
+      document.getElementById(`cg-edit-replace-${idx}`) !==
+        editingInputEls.replace ||
+      document.getElementById(`cg-edit-time-${idx}`) !== editingInputEls.time ||
+      document.getElementById(`cg-edit-teacher-${idx}`) !==
+        editingInputEls.teacher
+    ) {
+      return false;
+    }
     const editorIds = [
-      `cg-inline-editor-${editingCourseIndex}`,
-      `cg-edit-priority-${editingCourseIndex}`,
-      `cg-edit-replace-${editingCourseIndex}`,
-      `cg-edit-time-${editingCourseIndex}`,
-      `cg-edit-teacher-${editingCourseIndex}`,
-      `cg-save-edit-${editingCourseIndex}`,
-      `cg-cancel-edit-${editingCourseIndex}`,
+      `cg-inline-editor-${idx}`,
+      `cg-edit-priority-${idx}`,
+      `cg-edit-replace-${idx}`,
+      `cg-edit-time-${idx}`,
+      `cg-edit-teacher-${idx}`,
+      `cg-save-edit-${idx}`,
+      `cg-cancel-edit-${idx}`,
     ];
     for (let i = 0; i < editorIds.length; i++) {
       const el = document.getElementById(editorIds[i]);
@@ -3535,15 +3573,9 @@
     // 回放挂载前或面板重建前缓存的日志条目，保持折叠引用指向新 DOM 节点
     hydrateUILogs();
 
-    // 若挂载前已设定定时任务，回填时间输入框以便直观查看
-    if (isScheduled && scheduledTime instanceof Date && !isNaN(scheduledTime.getTime())) {
-      const scheduleInput = document.getElementById("cg-schedule-time");
-      if (scheduleInput && !scheduleInput.value) {
-        const pad2 = (n) => String(n).padStart(2, "0");
-        scheduleInput.value =
-          `${scheduledTime.getFullYear()}-${pad2(scheduledTime.getMonth() + 1)}-${pad2(scheduledTime.getDate())}` +
-          `T${pad2(scheduledTime.getHours())}:${pad2(scheduledTime.getMinutes())}:${pad2(scheduledTime.getSeconds())}`;
-      }
+    // 若挂载前或重建前已设定定时任务，回填时间输入框以便直观查看
+    if (isScheduled && scheduledTime) {
+      syncScheduleInputValue(scheduledTime);
     }
 
     // 初始化课程列表与状态指标
@@ -4243,10 +4275,19 @@
       !mInput
     ) {
       syncEditingDraftFromInputs();
-      log(
-        "⚠️ 编辑表单节点不完整或未挂载，请先调用 showGrabberUI() 恢复面板后再保存",
-        "warning",
-      );
+      if (isCorePanelDOMIntact(uiRoot)) {
+        updateCourseList();
+        updateStatusDisplay();
+        log(
+          "⚠️ 检测到编辑表单节点曾被外部重建或移除，已恢复未保存草稿，请确认后再次点击保存",
+          "warning",
+        );
+      } else {
+        log(
+          "⚠️ 编辑面板当前未挂载，请先调用 showGrabberUI() 恢复面板后再保存",
+          "warning",
+        );
+      }
       return false;
     }
 
@@ -4876,6 +4917,7 @@
 
     scheduledTime = targetTime;
     isScheduled = true;
+    syncScheduleInputValue(targetTime);
 
     const timerDisplay = document.getElementById("cg-timer-display");
     if (timerDisplay) {
