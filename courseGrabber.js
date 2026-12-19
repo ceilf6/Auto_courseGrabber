@@ -2790,6 +2790,117 @@
     }
   }
 
+  function capturePanelTransientDraft() {
+    if (!corePanelEls) return null;
+    const prevRoot = currentPanelRoot;
+    const advEl = prevRoot ? getPanelEl("cg-advanced-filters", prevRoot) : null;
+    return {
+      code: corePanelEls["cg-course-code"]
+        ? String(corePanelEls["cg-course-code"].value ?? "")
+        : "",
+      priority: corePanelEls["cg-course-priority"]
+        ? String(corePanelEls["cg-course-priority"].value ?? "1")
+        : "1",
+      time: corePanelEls["cg-time-filter"]
+        ? String(corePanelEls["cg-time-filter"].value ?? "")
+        : "",
+      teacher: corePanelEls["cg-teacher-filter"]
+        ? String(corePanelEls["cg-teacher-filter"].value ?? "")
+        : "",
+      replace: corePanelEls["cg-replace-code"]
+        ? String(corePanelEls["cg-replace-code"].value ?? "")
+        : "",
+      scheduleTime: corePanelEls["cg-schedule-time"]
+        ? String(corePanelEls["cg-schedule-time"].value ?? "")
+        : "",
+      detailsOpen: Boolean(advEl && advEl.open),
+      top: prevRoot && prevRoot.style ? String(prevRoot.style.top || "") : "",
+      left: prevRoot && prevRoot.style ? String(prevRoot.style.left || "") : "",
+      right: prevRoot && prevRoot.style ? String(prevRoot.style.right || "") : "",
+      minimized: Boolean(
+        prevRoot &&
+          prevRoot.classList &&
+          typeof prevRoot.classList.contains === "function" &&
+          prevRoot.classList.contains("cg-minimized"),
+      ),
+    };
+  }
+
+  function restorePanelTransientDraft(draft, ui) {
+    if (!draft) return;
+    const codeEl = getPanelEl("cg-course-code", ui);
+    const prioEl = getPanelEl("cg-course-priority", ui);
+    const timeEl = getPanelEl("cg-time-filter", ui);
+    const teacherEl = getPanelEl("cg-teacher-filter", ui);
+    const replaceEl = getPanelEl("cg-replace-code", ui);
+    const schedEl = getPanelEl("cg-schedule-time", ui);
+    const advEl = getPanelEl("cg-advanced-filters", ui);
+    if (codeEl) codeEl.value = draft.code;
+    if (prioEl) prioEl.value = draft.priority;
+    if (timeEl) timeEl.value = draft.time;
+    if (teacherEl) teacherEl.value = draft.teacher;
+    if (replaceEl) replaceEl.value = draft.replace;
+    if (!isScheduled && schedEl && draft.scheduleTime) {
+      schedEl.value = draft.scheduleTime;
+    }
+    if (advEl && draft.detailsOpen) {
+      advEl.open = true;
+    }
+    if (ui && ui.style) {
+      if (draft.top) ui.style.top = draft.top;
+      if (draft.left) ui.style.left = draft.left;
+      if (draft.right) ui.style.right = draft.right;
+    }
+    if (
+      draft.minimized &&
+      ui &&
+      ui.classList &&
+      typeof ui.classList.contains === "function"
+    ) {
+      if (!ui.classList.contains("cg-minimized")) {
+        ui.classList.toggle("cg-minimized");
+      }
+      const minBtn = getPanelEl("cg-minimize-btn", ui);
+      if (minBtn) minBtn.textContent = "□";
+    }
+    updateFilterDraftBadge();
+  }
+
+  function canApplyCourseMutations(course, mutations) {
+    if (!course || typeof course !== "object") return false;
+    for (let i = 0; i < mutations.length; i++) {
+      const { key, op } = mutations[i];
+      const ownDesc = Object.getOwnPropertyDescriptor(course, key);
+      if (op === "delete") {
+        if (ownDesc && ownDesc.configurable !== true) {
+          return false;
+        }
+      } else if (op === "set") {
+        if (ownDesc) {
+          if (!("value" in ownDesc) || ownDesc.writable !== true) {
+            return false;
+          }
+        } else {
+          if (!Object.isExtensible(course)) {
+            return false;
+          }
+          let proto = Object.getPrototypeOf(course);
+          while (proto) {
+            const pDesc = Object.getOwnPropertyDescriptor(proto, key);
+            if (pDesc) {
+              if (!("value" in pDesc) || pDesc.writable !== true) {
+                return false;
+              }
+              break;
+            }
+            proto = Object.getPrototypeOf(proto);
+          }
+        }
+      }
+    }
+    return true;
+  }
+
   // 创建UI控制面板
   function createUI() {
     if (!isCurrentInstanceActive() || isCreatingUI) {
@@ -2803,6 +2914,7 @@
 
     isCreatingUI = true;
     try {
+      const savedPanelDraft = capturePanelTransientDraft();
       if (currentPanelRoot) {
         detachOwnedElement(currentPanelRoot, "courseGrabberUI_stale");
         currentPanelRoot = null;
@@ -3663,6 +3775,9 @@
       // 绑定事件
       bindUIEvents();
 
+      // 恢复同实例重建前未提交的添加表单、筛选条件、未设定定时、折叠态与拖拽位置
+      restorePanelTransientDraft(savedPanelDraft, ui);
+
       // 回放挂载前或面板重建前缓存的日志条目，保持折叠引用指向新 DOM 节点
       hydrateUILogs();
 
@@ -3845,16 +3960,8 @@
 
     const activeUi = getActivePanelRoot();
     if (!isCorePanelDOMIntact(activeUi)) {
-      const savedTime =
-        corePanelEls && corePanelEls["cg-schedule-time"]
-          ? String(corePanelEls["cg-schedule-time"].value || "")
-          : "";
       if (activeUi) {
         createUI();
-        const repairedTime = getPanelEl("cg-schedule-time");
-        if (repairedTime && savedTime) {
-          repairedTime.value = savedTime;
-        }
         log(
           "⚠️ 检测到定时表单节点曾被外部移除或篡改，已修复面板并恢复输入，请确认后再次点击设定",
           "warning",
@@ -3940,41 +4047,8 @@
 
       const activeUi = getActivePanelRoot();
       if (!isCorePanelDOMIntact(activeUi)) {
-        const savedDraft = {
-          code:
-            corePanelEls && corePanelEls["cg-course-code"]
-              ? String(corePanelEls["cg-course-code"].value || "")
-              : "",
-          priority:
-            corePanelEls && corePanelEls["cg-course-priority"]
-              ? String(corePanelEls["cg-course-priority"].value || "1")
-              : "1",
-          time:
-            corePanelEls && corePanelEls["cg-time-filter"]
-              ? String(corePanelEls["cg-time-filter"].value || "")
-              : "",
-          teacher:
-            corePanelEls && corePanelEls["cg-teacher-filter"]
-              ? String(corePanelEls["cg-teacher-filter"].value || "")
-              : "",
-          replace:
-            corePanelEls && corePanelEls["cg-replace-code"]
-              ? String(corePanelEls["cg-replace-code"].value || "")
-              : "",
-        };
         if (activeUi) {
           createUI();
-          const newCodeEl = getPanelEl("cg-course-code");
-          const newPrioEl = getPanelEl("cg-course-priority");
-          const newTimeEl = getPanelEl("cg-time-filter");
-          const newTeacherEl = getPanelEl("cg-teacher-filter");
-          const newReplaceEl = getPanelEl("cg-replace-code");
-          if (newCodeEl) newCodeEl.value = savedDraft.code;
-          if (newPrioEl) newPrioEl.value = savedDraft.priority;
-          if (newTimeEl) newTimeEl.value = savedDraft.time;
-          if (newTeacherEl) newTeacherEl.value = savedDraft.teacher;
-          if (newReplaceEl) newReplaceEl.value = savedDraft.replace;
-          updateFilterDraftBadge();
           log(
             "⚠️ 检测到添加课程表单节点曾被外部移除或篡改，已修复面板并恢复输入草稿，请确认后再次点击添加",
             "warning",
@@ -4490,8 +4564,7 @@
     }
 
     const rawPriorityVal = String(pInput.value == null ? "" : pInput.value);
-    let validatedPriorityAction = "unchanged";
-    let validatedPriorityValue = null;
+    const mutations = [];
     if (
       hasBadNumberInput(pInput) ||
       rawPriorityVal !== editingInitialPriorityText
@@ -4505,21 +4578,16 @@
         alert("优先级必须为大于等于 1 的正整数！");
         return false;
       }
-      validatedPriorityAction = "set";
-      validatedPriorityValue = parsedPriority;
-    }
-
-    if (validatedPriorityAction === "set") {
-      course.priority = validatedPriorityValue;
+      mutations.push({ key: "priority", op: "set", value: parsedPriority });
     }
 
     const rawReplaceVal = rInput ? rInput.value : "";
     if (rawReplaceVal !== editingInitialReplaceText) {
       const nextReplace = rawReplaceVal.trim();
       if (nextReplace) {
-        course.replaceCode = nextReplace;
+        mutations.push({ key: "replaceCode", op: "set", value: nextReplace });
       } else {
-        delete course.replaceCode;
+        mutations.push({ key: "replaceCode", op: "delete" });
       }
     }
 
@@ -4527,9 +4595,9 @@
     if (rawTimeVal !== editingInitialTimeText) {
       const parsedTime = safeParseFilterInput(rawTimeVal);
       if (parsedTime.length > 0) {
-        course.timeFilter = parsedTime;
+        mutations.push({ key: "timeFilter", op: "set", value: parsedTime });
       } else {
-        delete course.timeFilter;
+        mutations.push({ key: "timeFilter", op: "delete" });
       }
     }
 
@@ -4537,9 +4605,33 @@
     if (rawTeacherVal !== editingInitialTeacherText) {
       const parsedTeacher = safeParseFilterInput(rawTeacherVal);
       if (parsedTeacher.length > 0) {
-        course.teacherFilter = parsedTeacher;
+        mutations.push({
+          key: "teacherFilter",
+          op: "set",
+          value: parsedTeacher,
+        });
       } else {
-        delete course.teacherFilter;
+        mutations.push({ key: "teacherFilter", op: "delete" });
+      }
+    }
+
+    if (!canApplyCourseMutations(course, mutations)) {
+      syncEditingDraftFromInputs();
+      addUILog(
+        "warning",
+        "当前课程对象存在只读、不可删或不可扩展限制（如 Object.seal / Object.freeze），已拒绝部分写入并保留草稿",
+        true,
+      );
+      alert("当前课程对象为只读或密封状态，无法保存该修改！");
+      return false;
+    }
+
+    for (let i = 0; i < mutations.length; i++) {
+      const m = mutations[i];
+      if (m.op === "delete") {
+        delete course[m.key];
+      } else {
+        course[m.key] = m.value;
       }
     }
 

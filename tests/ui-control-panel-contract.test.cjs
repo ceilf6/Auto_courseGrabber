@@ -1991,3 +1991,63 @@ test("定时到期与 100ms 检查间隙内停机不误重启、添加课程表�
   assert.deepEqual(Array.from(window.grab.config.getCourses()[0].timeFilter), []);
   assert.deepEqual(Array.from(window.grab.config.getCourses()[0].teacherFilter), ["星期一,第1-2节"]);
 });
+
+test("Object.seal/freeze 只读课程拒绝部分写入并保留启动保护，且周期巡检与手动重建均保留未提交添加与定时草稿", async () => {
+  const { window, document, advanceTime, getNowMs, mountSelectedCourseRow, mountTeachingClassRow } =
+    createInteractiveHarness();
+  const { dropBtn } = mountSelectedCourseRow({ courseCode: "23306047" });
+  mountTeachingClassRow({ courseCode: "23286514" });
+
+  // 1. Object.seal 课程尝试同时改 priority 并删除 replaceCode：拒绝部分写入（priority 保持 1），保留草稿与启动拦截锁，不触发误退选
+  const sealed = Object.seal({ code: "23286514", priority: 1, replaceCode: "23306047" });
+  const frozen = Object.freeze({ code: "FROZEN_C", priority: 2 });
+  window.grab.config.setCourses([sealed, frozen]);
+
+  assert.equal(window.editCourseUI(0), true);
+  mustGet(document, "cg-edit-priority-0").value = "5";
+  mustGet(document, "cg-edit-replace-0").value = "";
+  assert.equal(window.saveCourseEditUI(0), false, "密封对象无法删除 replaceCode 时必须拒绝保存");
+  assert.equal(sealed.priority, 1, "保存失败时不得部分写入 priority");
+  assert.equal(sealed.replaceCode, "23306047");
+  assert.equal(mustGet(document, "cg-edit-replace-0").value, "", "草稿必须保留");
+  assert.equal(window.grab.start(), false, "启动保护必须继续生效");
+  assert.equal(dropBtn.clickCount, 0);
+  window.cancelCourseEditUI();
+
+  assert.equal(window.editCourseUI(1), true);
+  mustGet(document, "cg-edit-priority-1").value = "4";
+  assert.equal(window.saveCourseEditUI(1), false, "冻结对象无法修改属性时必须拒绝保存");
+  assert.equal(frozen.priority, 2);
+  window.cancelCourseEditUI();
+
+  // 2. 填写未提交的添加课程与定时表单后移除 #cg-teacher-filter：分别经 1s 周期巡检先触发重建、以及手动 showGrabberUI() 重建，草稿均完整保留
+  const draftFuture = formatLocalDateTime(getNowMs() + 90000);
+  let ui = mustGet(document, "courseGrabberUI");
+  ui.querySelector("#cg-course-code").value = "TICK_HEAL_COURSE";
+  ui.querySelector("#cg-course-priority").value = "3";
+  ui.querySelector("#cg-time-filter").value = "星期二";
+  ui.querySelector("#cg-teacher-filter").value = "何教授";
+  ui.querySelector("#cg-replace-code").value = "REP_1";
+  ui.querySelector("#cg-schedule-time").value = draftFuture;
+
+  const t1 = ui.querySelector("#cg-teacher-filter");
+  t1.parentElement.removeChild(t1);
+  await advanceTime(1000); // 1s 巡检先于提交触发 createUI 重建
+
+  ui = mustGet(document, "courseGrabberUI");
+  assert.equal(ui.querySelector("#cg-course-code").value, "TICK_HEAL_COURSE");
+  assert.equal(ui.querySelector("#cg-course-priority").value, "3");
+  assert.equal(ui.querySelector("#cg-time-filter").value, "星期二");
+  assert.equal(ui.querySelector("#cg-teacher-filter").value, "何教授");
+  assert.equal(ui.querySelector("#cg-replace-code").value, "REP_1");
+  assert.equal(ui.querySelector("#cg-schedule-time").value, draftFuture);
+
+  // 手动 showGrabberUI() 触发重建同样保留草稿
+  const t2 = ui.querySelector("#cg-time-filter");
+  t2.parentElement.removeChild(t2);
+  assert.equal(window.showGrabberUI(), true);
+  ui = mustGet(document, "courseGrabberUI");
+  assert.equal(ui.querySelector("#cg-course-code").value, "TICK_HEAL_COURSE");
+  assert.equal(ui.querySelector("#cg-time-filter").value, "星期二");
+  assert.equal(ui.querySelector("#cg-teacher-filter").value, "何教授");
+});
