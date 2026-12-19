@@ -544,7 +544,7 @@ function createInteractiveHarness({ initialReadyState = "complete" } = {}) {
       return new MockElement(tag);
     },
     getElementById(id) {
-      return elementsById.get(id) || null;
+      return head.querySelector(`#${id}`) || body.querySelector(`#${id}`) || elementsById.get(id) || null;
     },
     querySelectorAll(selector) {
       return body.querySelectorAll(selector);
@@ -1913,6 +1913,7 @@ test("运行中到期的定时任务即时消费不在停机后误重启、核�
   strayStopBtn.parentElement = document.body;
 
   assert.equal(window.showGrabberUI(), true, "存在面板外同 ID 节点时 showGrabberUI() 必须一次重建成功不递归溢出");
+  assert.equal(document.getElementById("cg-stop-btn"), strayStopBtn, "全局 getElementById 按文档顺序仍命中面板外前置节点");
   assert.equal(strayStopBtn.onclick, hostHandler, "重建不得覆盖面板外同 ID 节点的 onclick 处理器");
 
   const panelRoot = mustGet(document, "courseGrabberUI");
@@ -1925,4 +1926,68 @@ test("运行中到期的定时任务即时消费不在停机后误重启、核�
   panelRoot.parentElement.removeChild(panelRoot);
   assert.equal(window.showGrabberUI(), true);
   assert.ok(removeResizeCount >= 1 && addResizeCount >= 2, "面板重建应先解绑上一轮 resize 监听器");
+});
+
+test("定时到期与 100ms 检查间隙内停机不误重启、添加课程表单缺筛选节点时拒绝丢条件并恢复草稿、离树编辑不落入旧 prompt", async () => {
+  const { window, document, advanceTime, getNowMs, getPromptCalls, mountTeachingClassRow } =
+    createInteractiveHarness();
+  const { selectBtn } = mountTeachingClassRow({ courseCode: "23286514" });
+  window.grab.config.setCourses([{ code: "23286514", priority: 1 }]);
+
+  // 1. 设定 +1050ms（不对齐 100ms 检查周期）的 ISO 毫秒时间，立即启动；在 t=1075ms（已过 1050ms 但未到 1100ms 检查点）停机，推进 6000ms 绝不误重启
+  const subTickIso = new Date(getNowMs() + 1050).toISOString();
+  assert.equal(window.grab.schedule(subTickIso), true);
+  window.grab.start();
+  assert.equal(window.grab.status().status.isRunning, true);
+  const clicksBeforeStop = selectBtn.clickCount;
+
+  await advanceTime(1075);
+  window.grab.stop();
+  assert.equal(window.grab.status().status.isRunning, false);
+
+  await advanceTime(6000);
+  assert.equal(
+    window.grab.status().status.isRunning,
+    false,
+    "在定时到期时刻与下一次 100ms 检查之间停机后，绝不得在冷却结束时误重启",
+  );
+  assert.equal(selectBtn.clickCount, clicksBeforeStop, "停机后选课按钮点击次数不得增加");
+
+  // 2. 填写课程号与教师过滤条件后，在 1s 巡检前将 #cg-teacher-filter 移出面板并立即点击添加：拒绝丢失教师过滤提交，自动修复面板并恢复输入草稿
+  const ui = mustGet(document, "courseGrabberUI");
+  ui.querySelector("#cg-course-code").value = "ADD_GUARD_COURSE";
+  ui.querySelector("#cg-teacher-filter").value = "孙教授";
+
+  const teacherInput = ui.querySelector("#cg-teacher-filter");
+  teacherInput.parentElement.removeChild(teacherInput);
+  document.body.children.unshift(teacherInput);
+  teacherInput.parentElement = document.body;
+
+  ui.querySelector("#cg-add-course").click();
+  assert.equal(
+    window.grab.config.getCourses().some((c) => c.code === "ADD_GUARD_COURSE"),
+    false,
+    "筛选输入框缺失时不得静默按无过滤条件提交课程",
+  );
+
+  const repairedUi = mustGet(document, "courseGrabberUI");
+  assert.equal(repairedUi.querySelector("#cg-course-code").value, "ADD_GUARD_COURSE");
+  assert.equal(repairedUi.querySelector("#cg-teacher-filter").value, "孙教授", "修复面板后应完整恢复教师过滤输入草稿");
+
+  repairedUi.querySelector("#cg-add-course").click();
+  const added = window.grab.config.getCourses().find((c) => c.code === "ADD_GUARD_COURSE");
+  assert.ok(added);
+  assert.deepEqual(Array.from(added.teacherFilter), ["孙教授"]);
+
+  // 3. 面板离树时调用 window.editCourseUI(0) 直接提示并返回 false，绝不落入旧 prompt 分支破坏显式 [] 或含逗号关键词
+  window.grab.config.setCourses([
+    { code: "OFFTREE_EDIT", priority: 1, timeFilter: [], teacherFilter: ["星期一,第1-2节"] },
+  ]);
+  const panelToDetach = mustGet(document, "courseGrabberUI");
+  panelToDetach.parentElement.removeChild(panelToDetach);
+
+  assert.equal(window.editCourseUI(0), false);
+  assert.equal(getPromptCalls(), 0, "离树编辑不得回退调用 window.prompt");
+  assert.deepEqual(Array.from(window.grab.config.getCourses()[0].timeFilter), []);
+  assert.deepEqual(Array.from(window.grab.config.getCourses()[0].teacherFilter), ["星期一,第1-2节"]);
 });

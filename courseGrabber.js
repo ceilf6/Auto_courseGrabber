@@ -3843,6 +3843,31 @@
       return;
     }
 
+    const activeUi = getActivePanelRoot();
+    if (!isCorePanelDOMIntact(activeUi)) {
+      const savedTime =
+        corePanelEls && corePanelEls["cg-schedule-time"]
+          ? String(corePanelEls["cg-schedule-time"].value || "")
+          : "";
+      if (activeUi) {
+        createUI();
+        const repairedTime = getPanelEl("cg-schedule-time");
+        if (repairedTime && savedTime) {
+          repairedTime.value = savedTime;
+        }
+        log(
+          "⚠️ 检测到定时表单节点曾被外部移除或篡改，已修复面板并恢复输入，请确认后再次点击设定",
+          "warning",
+        );
+      } else {
+        log(
+          "⚠️ 控制面板当前未挂载，请先调用 showGrabberUI() 恢复面板后再设定定时",
+          "warning",
+        );
+      }
+      return;
+    }
+
     const timeInput = getPanelEl("cg-schedule-time");
     const timeValue = timeInput ? timeInput.value : "";
 
@@ -3910,6 +3935,56 @@
         return;
       }
       if (!guardCourseMutation("添加课程")) {
+        return;
+      }
+
+      const activeUi = getActivePanelRoot();
+      if (!isCorePanelDOMIntact(activeUi)) {
+        const savedDraft = {
+          code:
+            corePanelEls && corePanelEls["cg-course-code"]
+              ? String(corePanelEls["cg-course-code"].value || "")
+              : "",
+          priority:
+            corePanelEls && corePanelEls["cg-course-priority"]
+              ? String(corePanelEls["cg-course-priority"].value || "1")
+              : "1",
+          time:
+            corePanelEls && corePanelEls["cg-time-filter"]
+              ? String(corePanelEls["cg-time-filter"].value || "")
+              : "",
+          teacher:
+            corePanelEls && corePanelEls["cg-teacher-filter"]
+              ? String(corePanelEls["cg-teacher-filter"].value || "")
+              : "",
+          replace:
+            corePanelEls && corePanelEls["cg-replace-code"]
+              ? String(corePanelEls["cg-replace-code"].value || "")
+              : "",
+        };
+        if (activeUi) {
+          createUI();
+          const newCodeEl = getPanelEl("cg-course-code");
+          const newPrioEl = getPanelEl("cg-course-priority");
+          const newTimeEl = getPanelEl("cg-time-filter");
+          const newTeacherEl = getPanelEl("cg-teacher-filter");
+          const newReplaceEl = getPanelEl("cg-replace-code");
+          if (newCodeEl) newCodeEl.value = savedDraft.code;
+          if (newPrioEl) newPrioEl.value = savedDraft.priority;
+          if (newTimeEl) newTimeEl.value = savedDraft.time;
+          if (newTeacherEl) newTeacherEl.value = savedDraft.teacher;
+          if (newReplaceEl) newReplaceEl.value = savedDraft.replace;
+          updateFilterDraftBadge();
+          log(
+            "⚠️ 检测到添加课程表单节点曾被外部移除或篡改，已修复面板并恢复输入草稿，请确认后再次点击添加",
+            "warning",
+          );
+        } else {
+          log(
+            "⚠️ 控制面板当前未挂载，请先调用 showGrabberUI() 恢复面板后再添加课程",
+            "warning",
+          );
+        }
         return;
       }
 
@@ -4545,50 +4620,11 @@
       return true;
     }
 
-    if (typeof prompt !== "function") {
-      return false;
-    }
-
-    const replaceCode = prompt(
-      `编辑课程 ${course.code} 的替换课程\n\n输入要替换的课程号，留空表示不替换\n例如: 23306047`,
-      course.replaceCode || "",
+    log(
+      "⚠️ 控制面板当前未挂载，请先调用 showGrabberUI() 恢复面板后再编辑课程",
+      "warning",
     );
-    if (replaceCode === null) return false;
-
-    const timeFilter = prompt(
-      `编辑课程 ${course.code} 的时间过滤器\n\n多个关键词用逗号分隔，留空表示不过滤\n例如: 星期一,第1-2节`,
-      course.timeFilter ? course.timeFilter.join(",") : "",
-    );
-    if (timeFilter === null) return false;
-
-    const teacherFilter = prompt(
-      `编辑课程 ${course.code} 的教师过滤器\n\n多个关键词用逗号分隔，留空表示不过滤\n例如: 张三,讲师`,
-      course.teacherFilter ? course.teacherFilter.join(",") : "",
-    );
-    if (teacherFilter === null) return false;
-
-    if (replaceCode.trim()) {
-      course.replaceCode = replaceCode.trim();
-    } else {
-      delete course.replaceCode;
-    }
-
-    const parsedTimeFilter = safeParseFilterInput(timeFilter);
-    if (parsedTimeFilter.length > 0) {
-      course.timeFilter = parsedTimeFilter;
-    } else {
-      delete course.timeFilter;
-    }
-
-    const parsedTeacherFilter = safeParseFilterInput(teacherFilter);
-    if (parsedTeacherFilter.length > 0) {
-      course.teacherFilter = parsedTeacherFilter;
-    } else {
-      delete course.teacherFilter;
-    }
-
-    addUILog("info", `已更新课程 ${course.code} 的过滤器`, true);
-    return true;
+    return false;
   };
 
   // 更新状态显示、派生指标、按钮锁定与卡片就地徽章同步
@@ -4723,9 +4759,15 @@
             "检测到课程列表已被外部修改，已关闭未保存的行内编辑并刷新列表",
             true,
           );
+        } else {
+          addUILog(
+            "warning",
+            "检测到抢课运行或在途收尾冷却已启动，已关闭未保存的行内编辑草稿",
+            true,
+          );
         }
         const refreshedLocked = isCourseMutationLocked();
-        if (startBtn) startBtn.disabled = Boolean(isRunning || isScheduled);
+        if (startBtn) startBtn.disabled = Boolean(refreshedLocked);
         if (addBtn) addBtn.disabled = refreshedLocked;
         if (scheduleBtn) {
           scheduleBtn.disabled = isScheduled ? false : Boolean(isRunning);
@@ -4888,6 +4930,28 @@
     }
   }
 
+  function consumeExpiredScheduleSilently() {
+    if (!isScheduled || !scheduledTime) return false;
+    if (scheduledTime - new Date() > 0) return false;
+    if (schedulerIntervalId) {
+      clearInterval(schedulerIntervalId);
+      schedulerIntervalId = null;
+    }
+    isScheduled = false;
+    scheduledTime = null;
+    const runningTimerEl = getPanelEl("cg-timer-display");
+    if (runningTimerEl) {
+      runningTimerEl.style.display = "none";
+      runningTimerEl.style.animation = "";
+    }
+    const runningBtn = getPanelEl("cg-schedule-btn");
+    if (runningBtn) {
+      runningBtn.textContent = "⏰ 设定";
+      runningBtn.onclick = handleScheduleSubmit;
+    }
+    return true;
+  }
+
   // 注册内部日志钩子、保持 window.log 纯别名兼容并统一保护公开启动/定时入口
   function bindRuntimeLogHook() {
     uiLogHook = function (type, message, courseCode) {
@@ -4914,6 +4978,11 @@
       // 旧实例仅允许更新共享冷却锁，严禁再向当前 DOM 面板写入或触发旧状态刷新
       if (!isCurrentInstanceActive()) {
         return;
+      }
+
+      // 运行转为停机时，若已存在在运行期内过期但尚未轮到 100ms 倒计时检查的定时任务，同步予以消费，绝不在冷却结束后误重启
+      if (msgStr === "⏹️ 抢课脚本已停止") {
+        consumeExpiredScheduleSilently();
       }
 
       const isSyncMilestone =
